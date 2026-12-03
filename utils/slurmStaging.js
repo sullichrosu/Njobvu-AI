@@ -24,11 +24,14 @@ const { execFile } = require("child_process");
 //              re-running this every time is cheap once the remote side is
 //              warm.
 //
-// In both "shared" and "rsync" modes, `remote_root` is expected to mirror
-// `global.currentPath` on the submission host - keeping the two app roots
-// at the same absolute path means every path the training/inference
-// builders generate just resolves correctly on both ends with zero
-// rewriting.
+// In both "shared" and "rsync" modes, `remote_root` is the submission
+// host's equivalent of `global.currentPath` - not necessarily the same
+// absolute path (a real deployment's local checkout and its HPC-side
+// counterpart routinely live at different paths). toRemotePath() rewrites
+// any `global.currentPath`-rooted string (the generated sbatch command,
+// --output/--error paths) onto `remote_root` before it's sent over; nothing
+// else in the training/inference builders needs to know the submission
+// host's layout.
 //
 // getStagingMode() reflects the raw `mode` value the operator asked for,
 // independent of whether ssh_destination/ssh_key/remote_root are actually
@@ -63,8 +66,15 @@ function runRsync(subpath, direction) {
     const remote = `${staging.ssh_destination}:${path.join(staging.remote_root, subpath)}/`;
     const [src, dest] = direction === "push" ? [local, remote] : [remote, local];
 
+    // --no-owner/--no-group: the local dev user and the user Slurm jobs
+    // actually run as on the submission host are different identities (and
+    // on clusters where jobs run as root, sbatch's own --output/--error
+    // files come back root-owned) - trying to preserve ownership across
+    // that boundary doesn't just fail to help, it makes every later rsync
+    // in the opposite direction fail outright, since the non-root SSH user
+    // can't chgrp/chown a file it doesn't own.
     return new Promise((resolve, reject) => {
-        execFile("rsync", ["-az", "-e", sshCommand(), src, dest], (err, stdout, stderr) => {
+        execFile("rsync", ["-az", "--no-owner", "--no-group", "-e", sshCommand(), src, dest], (err, stdout, stderr) => {
             if (err) {
                 return reject(new Error((stderr && stderr.trim()) || err.message));
             }
@@ -127,6 +137,26 @@ function verifySharedMount() {
     });
 }
 
+// Rewrites every occurrence of `global.currentPath` in `str` onto
+// `remote_root` instead - the generated sbatch command and its
+// --output/--error paths are built entirely out of `global.currentPath`-
+// rooted strings (see utils/slurm*Job.js), so this is the one place that
+// needs to know the submission host's app root differs from the local one.
+// A no-op in "none" mode, or when staging isn't fully configured (there's
+// nothing to rewrite onto in that case, and beforeSubmit() already refuses
+// the submission before this would run for real).
+function toRemotePath(str) {
+    const mode = getStagingMode();
+
+    if (mode === "none" || !isFullyConfigured()) {
+        return str;
+    }
+
+    const staging = global.configFile.slurm_staging;
+
+    return str.split(global.currentPath).join(staging.remote_root + "/");
+}
+
 // Call before every sbatch submission. Mode-dispatches to the right
 // pre-flight behavior; a no-op in "none" mode. Throws - refusing the
 // submission - rather than silently skipping staging when a mode is
@@ -170,6 +200,7 @@ async function afterTerminal() {
 module.exports = {
     getStagingMode,
     isFullyConfigured,
+    toRemotePath,
     stageProjectsToRemote,
     fetchProjectsFromRemote,
     verifySharedMount,

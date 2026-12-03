@@ -334,7 +334,7 @@ output_json = os.path.join(args.output_path, "inference_results.json")
 
 cmd = [
     sys.executable,
-    "-m", "megadetector.detection.run_detector_batch",
+    "-m", "detection.run_detector_batch",
     args.model,
     image_dir,
     output_json,

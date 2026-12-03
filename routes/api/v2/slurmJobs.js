@@ -1,3 +1,5 @@
+const fs = require("fs");
+const path = require("path");
 const queries = require("../../../queries/queries");
 const { hasSlurmAccess, isSlurmConfigured, getSlurmPartitions, getPartitionsForUser } = require("../../../utils/slurmAccess");
 const { submitSbatchJob, getSlurmJobRuntimeStatus } = require("../../../utils/slurmSubmit");
@@ -130,6 +132,24 @@ async function getSlurmJobStatus(req, res) {
                         await slurmStaging.afterTerminal();
                     } catch (fetchErr) {
                         global.logger.error("Error fetching Slurm job results from remote:", fetchErr);
+                    }
+
+                    // getTrainingPage.js/getInferencePage.js classify a run by
+                    // file markers written by the local `exec` launch path
+                    // (done.log on success, <name>-error.log on failure) -
+                    // Slurm's own --error= redirect creates that error log
+                    // unconditionally for the life of the job, empty or not,
+                    // so without this every Slurm run would show as FAILED
+                    // regardless of outcome. Only need to add the success
+                    // marker here; a real failure already has the (populated
+                    // or not - the scheduler creates it either way) error
+                    // log file the page already checks for.
+                    if (runtimeStatus === "COMPLETED") {
+                        try {
+                            fs.writeFileSync(path.join(job.RunPath, "done.log"), "");
+                        } catch (markerErr) {
+                            global.logger.error("Error writing done.log marker for completed Slurm job:", markerErr);
+                        }
                     }
                 }
             }

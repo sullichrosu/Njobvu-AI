@@ -10,6 +10,7 @@ jest.mock('child_process', () => ({
 jest.mock('../../utils/slurmStaging', () => ({
     beforeSubmit: jest.fn().mockResolvedValue(undefined),
     afterTerminal: jest.fn().mockResolvedValue(undefined),
+    toRemotePath: jest.fn((str) => str),
 }));
 
 const slurmStaging = require('../../utils/slurmStaging');
@@ -115,6 +116,26 @@ describe('utils/slurmSubmit', () => {
             });
 
             expect(callOrder).toEqual(['beforeSubmit', 'sbatch']);
+        });
+
+        it('rewrites command/logFile/errFile onto the submission host via slurmStaging.toRemotePath', async () => {
+            slurmStaging.toRemotePath.mockImplementation((str) => str.split('/home/fc/code/njobvu-ai/').join('/home/fc/Njobvu-AI/'));
+            execFile.mockImplementation((bin, args, cb) => cb(null, 'Submitted batch job 7\n', ''));
+
+            await submitSbatchJob({
+                jobName: 'my_job',
+                command: '/home/fc/code/njobvu-ai/controllers/inference/megadetector.py',
+                runPath,
+                logFile: '/home/fc/code/njobvu-ai/public/projects/p/sbatch.out',
+                errFile: '/home/fc/code/njobvu-ai/public/projects/p/err.log',
+            });
+
+            const scriptContent = fs.readFileSync(path.join(runPath, 'slurm_submit.sh'), 'utf8');
+
+            expect(scriptContent).toContain('/home/fc/Njobvu-AI/controllers/inference/megadetector.py');
+            expect(scriptContent).toContain('--output=/home/fc/Njobvu-AI/public/projects/p/sbatch.out');
+            expect(scriptContent).toContain('--error=/home/fc/Njobvu-AI/public/projects/p/err.log');
+            expect(scriptContent).not.toContain('/home/fc/code/njobvu-ai');
         });
 
         it('propagates a staging pre-flight failure without calling sbatch', async () => {

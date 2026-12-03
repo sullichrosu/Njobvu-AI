@@ -1,3 +1,7 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 jest.mock('../../queries/queries', () => ({
     managed: {
         listSlurmJobsForUser: jest.fn(),
@@ -246,6 +250,44 @@ describe('Slurm job routes', () => {
             expect(res.statusCode).toBe(200);
             expect(getSlurmJobRuntimeStatus).not.toHaveBeenCalled();
             expect(queries.managed.updateSlurmJobStatus).not.toHaveBeenCalled();
+        });
+
+        it('writes a done.log marker when a job transitions to COMPLETED, so getInferencePage/getTrainingPage classify it correctly', async () => {
+            const runPath = fs.mkdtempSync(path.join(os.tmpdir(), 'slurm-jobs-test-'));
+
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: { SlurmJobId: '123', Username: 'testuser', Status: 'RUNNING', RunPath: runPath },
+            });
+            getSlurmJobRuntimeStatus.mockResolvedValue('COMPLETED');
+
+            const res = await request(app)
+                .get('/api/v2/slurm/jobs/123')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(200);
+            expect(fs.existsSync(path.join(runPath, 'done.log'))).toBe(true);
+
+            fs.rmSync(runPath, { recursive: true, force: true });
+        });
+
+        it('does not write a done.log marker when a job transitions to FAILED', async () => {
+            const runPath = fs.mkdtempSync(path.join(os.tmpdir(), 'slurm-jobs-test-'));
+
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: { SlurmJobId: '123', Username: 'testuser', Status: 'RUNNING', RunPath: runPath },
+            });
+            getSlurmJobRuntimeStatus.mockResolvedValue('FAILED');
+
+            const res = await request(app)
+                .get('/api/v2/slurm/jobs/123')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(200);
+            expect(fs.existsSync(path.join(runPath, 'done.log'))).toBe(false);
+
+            fs.rmSync(runPath, { recursive: true, force: true });
         });
     });
 

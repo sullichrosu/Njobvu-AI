@@ -98,6 +98,8 @@ describe('utils/slurmStaging', () => {
                 'rsync',
                 [
                     '-az',
+                    '--no-owner',
+                    '--no-group',
                     '-e',
                     'ssh -i /home/svc/.ssh/njobvu_slurm -o StrictHostKeyChecking=accept-new',
                     path.join(global.currentPath, 'public/projects') + '/',
@@ -116,6 +118,8 @@ describe('utils/slurmStaging', () => {
                 'rsync',
                 [
                     '-az',
+                    '--no-owner',
+                    '--no-group',
                     '-e',
                     'ssh -i /home/svc/.ssh/njobvu_slurm -o StrictHostKeyChecking=accept-new',
                     'fc@frrt-space-1:/home/fc/code/njobvu-ai/public/projects/',
@@ -129,6 +133,39 @@ describe('utils/slurmStaging', () => {
             execFile.mockImplementation((bin, args, cb) => cb(new Error('boom'), '', 'rsync: connection unexpectedly closed'));
 
             await expect(slurmStaging.stageProjectsToRemote()).rejects.toThrow('rsync: connection unexpectedly closed');
+        });
+    });
+
+    describe('toRemotePath', () => {
+        it('is a no-op in "none" mode', () => {
+            global.configFile = {};
+            expect(slurmStaging.toRemotePath(path.join(global.currentPath, 'controllers/x.py'))).toBe(path.join(global.currentPath, 'controllers/x.py'));
+        });
+
+        it('is a no-op when mode is set but not fully configured', () => {
+            global.configFile = { slurm_staging: { mode: 'rsync', ssh_destination: '', ssh_key: '', remote_root: '' } };
+            const localPath = path.join(global.currentPath, 'controllers/x.py');
+            expect(slurmStaging.toRemotePath(localPath)).toBe(localPath);
+        });
+
+        it('rewrites every global.currentPath-rooted substring onto remote_root', () => {
+            global.configFile = {
+                slurm_staging: { mode: 'rsync', ssh_destination: 'fc@host', ssh_key: '/k', remote_root: '/home/fc/Njobvu-AI' },
+            };
+
+            const str = `"${path.join(global.currentPath, 'controllers/inference/megadetector.py')}" -o ${path.join(global.currentPath, 'public/projects/p/out')}`;
+
+            expect(slurmStaging.toRemotePath(str)).toBe(
+                '"/home/fc/Njobvu-AI/controllers/inference/megadetector.py" -o /home/fc/Njobvu-AI/public/projects/p/out',
+            );
+        });
+
+        it('applies in "shared" mode too', () => {
+            global.configFile = {
+                slurm_staging: { mode: 'shared', ssh_destination: 'fc@host', ssh_key: '/k', remote_root: '/mnt/shared/app' },
+            };
+
+            expect(slurmStaging.toRemotePath(path.join(global.currentPath, 'x'))).toBe('/mnt/shared/app/x');
         });
     });
 
