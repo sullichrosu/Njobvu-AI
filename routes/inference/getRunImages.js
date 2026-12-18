@@ -2,8 +2,9 @@ const queries = require("../../queries/queries");
 const express = require("express");
 const fs = require("fs");
 const path = require("path");
+const { IMAGE_PAGE, pageFromRequest, pageBody } = require("../../utils/pagination");
 
-function getImagesForRun(runPath) {
+async function getImagesForRun(runPath) {
     const imageExtensions = new Set([
         ".jpg", ".jpeg", ".png", ".gif",
         ".webp", ".bmp", ".tiff", ".tif",
@@ -12,34 +13,31 @@ function getImagesForRun(runPath) {
 
     const results = [];
 
-    function collect(dir) {
-        if (!fs.existsSync(dir)) {
-            return;
+    // withFileTypes + async: no per-file stat and no event-loop stall on big runs.
+    async function collect(dir) {
+        let entries;
+        try {
+            entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (err) {
+            return; // folder missing
         }
 
-        for (const file of fs.readdirSync(dir)) {
-            const full = path.join(dir, file);
-            const stat = fs.statSync(full);
-
-            if (!stat.isFile()) {
+        for (const entry of entries) {
+            if (!entry.isFile()) {
                 continue;
             }
-
-            const ext = path.extname(file).toLowerCase();
-
-            if (!imageExtensions.has(ext)) {
+            if (!imageExtensions.has(path.extname(entry.name).toLowerCase())) {
                 continue;
             }
-
-            results.push(path.relative(runPath, full).replace(/\\/g, "/"));
+            results.push(path.relative(runPath, path.join(dir, entry.name)).replace(/\\/g, "/"));
         }
     }
 
     // older output formats still have images in the root directory
-    // but new runs have their images moved into the `images/` directory. 
+    // but new runs have their images moved into the `images/` directory.
     // such, we collect both
-    collect(runPath);
-    collect(path.join(runPath, "images"));
+    await collect(runPath);
+    await collect(path.join(runPath, "images"));
 
     return results;
 }
@@ -96,11 +94,16 @@ async function getRunImages(req, res) {
             return res.status(404).json({ error: "Run not found" });
         }
 
-        const images = getImagesForRun(runPath);
+        // Paged (default 100, max 500) so a run with thousands of outputs never sends
+        // its whole folder at once; `images` keeps its shape for older callers.
+        const page = pageFromRequest(req, res, IMAGE_PAGE);
+        if (!page) return;
 
-        return res.status(200).send({ images });
+        const images = (await getImagesForRun(runPath)).sort();
+
+        return res.status(200).send(pageBody("images", images, page));
     } catch (error) {
-        global.logger.error(err);
+        global.logger.error(error);
         return res.status(500).send("Error fetching run images");
     }
 }

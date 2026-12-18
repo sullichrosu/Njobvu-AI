@@ -1,5 +1,6 @@
 <%- include('includes/header') %>
 <%- include('includes/inferenceNav', { activePage }) %>
+<script src="/js/paging.js"></script>
 
 <%
     const imageExtensions = [
@@ -128,6 +129,21 @@
                                         >
                                             View Images
                                         </button>
+
+                                        <% if (run_status_inf[i] === "DONE" && user === Admin) { %>
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary mb-2 postprocess-btn"
+                                                data-run-id="<%= log_folder_inf[i] %>"
+                                                data-run-name="<%= logs_inf[i] %>"
+                                                data-toggle="modal"
+                                                data-target="#postprocessModal"
+                                                title="Run the project's pre-processing pipeline over this run's output images"
+                                                style="border-radius: .25rem;"
+                                            >
+                                                Post-process
+                                            </button>
+                                        <% } %>
                                     </div>
                                 </td>
                             </form>
@@ -335,32 +351,38 @@ function buildPath(data, filename) {
     return data.basePath + filename;
 }
 
-function updateImage(runId) {
+// Images are listed by the server one page at a time (Paging.ImageCursor), so a run with
+// thousands of outputs never ships its whole file list; only the shown image and its two
+// neighbours are fetched.
+async function updateImage(runId) {
     const data = window.carouselData[runId];
-    if (!data || data.images.length === 0) return;
+    if (!data || !data.cursor || data.cursor.total === 0) return;
 
     const imgEl = document.getElementById("carousel-img-" + runId);
     const counterEl = document.getElementById("carousel-counter-" + runId);
+    const seq = (data.seq = (data.seq || 0) + 1);
 
-    const idx = ((data.index % data.images.length) + data.images.length) % data.images.length;
-    data.index = idx;
+    try {
+        const current = await data.cursor.at(data.index);
+        if (seq !== data.seq) return; // a newer click already moved on
+        data.index = current.index;
+        if (current.name) imgEl.src = buildPath(data, current.name);
+        counterEl.textContent = (current.index + 1) + " / " + data.cursor.total;
 
-    imgEl.src = buildPath(data, data.images[idx]);
-
-    counterEl.textContent = (idx + 1) + " / " + data.images.length;
-
-    preload(runId, idx + 1);
-    preload(runId, idx - 1);
+        preload(runId, current.index + 1);
+        preload(runId, current.index - 1);
+    } catch (err) {
+        counterEl.textContent = "Could not load images: " + err.message;
+    }
 }
 
-function preload(runId, idx) {
+async function preload(runId, idx) {
     const data = window.carouselData[runId];
-    if (!data) return;
-
-    const normalized = ((idx % data.images.length) + data.images.length) % data.images.length;
-    const img = new Image();
-
-    img.src = buildPath(data, data.images[normalized]);
+    if (!data || !data.cursor) return;
+    try {
+        const { name } = await data.cursor.at(idx);
+        if (name) new Image().src = buildPath(data, name);
+    } catch (err) { /* only a preload */ }
 }
 
 function carouselNext(runId) {
@@ -388,20 +410,18 @@ async function initCarousel(runId) {
 
     if (!data.loaded) {
         try {
-            const response = await fetch(
-                `/runs/${data.runId}/images?Admin=<%= Admin %>&PName=<%= PName %>`
+            data.cursor = new Paging.ImageCursor(
+                `/runs/${encodeURIComponent(data.runId)}/images?Admin=<%= encodeURIComponent(Admin) %>&PName=<%= encodeURIComponent(PName) %>`
             );
-
-            const result = await response.json();
-
-            data.images = result.images || [];
+            await data.cursor.init();
             data.loaded = true;
         } catch (err) {
+            data.cursor = null;
             console.error("Failed to load images", err);
         }
     }
 
-    if (data.images.length > 0) {
+    if (data.cursor && data.cursor.total > 0) {
         updateImage(runId);
     } else {
         const counterEl = document.getElementById("carousel-counter-" + runId);
@@ -488,6 +508,344 @@ document.addEventListener("click", async function (e) {
         }
     }
 });
+</script>
+
+<div class="modal fade" id="postprocessModal" tabindex="-1" role="dialog" aria-labelledby="postprocessModalTitle">
+    <div class="modal-dialog modal-xl" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="postprocessModalTitle">Post-process</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-1">
+                    Runs a saved post-processing pipeline over this inference run's output images.
+                    Create and edit pipelines on the
+                    <a href="/config/postprocessingSettings?IDX=<%= IDX %>">Post-processing</a> page.
+                </p>
+                <div class="form-group mb-1">
+                    <label for="postprocessPipelineSelect" class="mb-1"><strong>Pipeline</strong></label>
+                    <select id="postprocessPipelineSelect" class="form-control"></select>
+                </div>
+                <p class="mb-2"><strong>Enabled steps:</strong> <span id="postprocessSteps">Loading...</span></p>
+
+                <div class="input-group mb-2">
+                    <input type="text" class="form-control" id="postprocessName" maxlength="100" placeholder="Optional name for this output">
+                    <div class="input-group-append">
+                        <button type="button" class="btn btn-success" id="postprocessRunBtn">Run pipeline</button>
+                    </div>
+                </div>
+
+                <div id="postprocessProgressWrap" class="d-none mb-3">
+                    <div class="progress" style="height: 1.5rem; border-radius: 0;">
+                        <div id="postprocessProgressBar" class="progress-bar progress-bar-striped progress-bar-animated"
+                            role="progressbar" style="width: 0%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">0%</div>
+                    </div>
+                    <small id="postprocessProgressText" class="text-muted"></small>
+                </div>
+
+                <h5>Previous outputs</h5>
+                <table class="table table-sm">
+                    <thead>
+                        <tr><th>Started</th><th>Name</th><th>Steps</th><th>Status</th><th></th></tr>
+                    </thead>
+                    <tbody id="postprocessJobs"></tbody>
+                </table>
+                <div id="postprocessJobsPager" class="d-flex justify-content-center align-items-center mb-3"></div>
+
+                <div id="postprocessViewer" class="d-none">
+                    <div style="position: relative; height: 60vh; display: flex; align-items: center; justify-content: center;">
+                        <img id="postprocessImg" style="max-height: 100%; max-width: 100%; object-fit: contain;" alt="">
+                        <button type="button" class="btn btn-secondary" id="postprocessPrev"
+                            style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: 0.7;">◀</button>
+                        <button type="button" class="btn btn-secondary" id="postprocessNext"
+                            style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); opacity: 0.7;">▶</button>
+                    </div>
+                    <div class="text-center mt-2"><span id="postprocessCounter"></span></div>
+                    <div id="postprocessStrip" class="d-flex flex-wrap justify-content-center mt-2"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    const API = "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing";
+    const state = { runId: null, pipelines: [], running: false, viewer: { jobId: null, cursor: null, index: 0 } };
+
+    const el = (id) => document.getElementById(id);
+    const runApi = () => `${API}/inference-runs/${encodeURIComponent(state.runId)}`;
+
+    function showProgress(job) {
+        const bar = el("postprocessProgressBar");
+        const percent = job.total > 0
+            ? Math.min(100, Math.round(((job.processed + (job.skipped || 0)) / job.total) * 100))
+            : (job.state === "completed" ? 100 : 0);
+        el("postprocessProgressWrap").classList.remove("d-none");
+        bar.style.width = percent + "%";
+        bar.setAttribute("aria-valuenow", percent);
+        bar.textContent = percent + "%";
+        bar.classList.toggle("progress-bar-animated", job.state === "running");
+        bar.classList.toggle("progress-bar-striped", job.state === "running");
+        bar.classList.toggle("bg-success", job.state === "completed");
+        bar.classList.toggle("bg-danger", job.state === "failed");
+        el("postprocessProgressText").textContent =
+            job.state === "failed" ? "Post-processing failed" + (job.error ? ": " + job.error : ".")
+            : job.state === "completed" ? `Done: ${job.processed} of ${job.total} image(s) processed` + (job.skipped ? `, ${job.skipped} skipped.` : ".")
+            : `Processing ${job.processed} of ${job.total} image(s)...`;
+    }
+
+    const pipelineStorageKey = `njobvu.pipeline.${API}.post`;
+
+    function rememberedPipelineId() {
+        try { return localStorage.getItem(pipelineStorageKey); } catch (err) { return null; }
+    }
+
+    // Saved post pipelines -> dropdown; the selected one's enabled steps are shown below it.
+    async function loadPipelines() {
+        const select = el("postprocessPipelineSelect");
+        const runBtn = el("postprocessRunBtn");
+        select.textContent = "";
+        runBtn.disabled = true;
+        try {
+            // Paged on the server; the dropdown needs them all, so fetch page by page.
+            const data = { pipelines: await Paging.fetchAll(`${API}/pipelines?kind=post`, "pipelines") };
+            state.pipelines = data.pipelines;
+            if (!data.pipelines.length) {
+                select.add(new Option("No post-processing pipelines yet", ""));
+                select.disabled = true;
+                el("postprocessSteps").textContent = "none (create a pipeline on the Post-processing page first)";
+                return;
+            }
+            select.disabled = false;
+            for (const p of data.pipelines) {
+                select.add(new Option(`${p.name} (${p.enabledStepCount} enabled step${p.enabledStepCount === 1 ? "" : "s"})`, p.id));
+            }
+            const remembered = rememberedPipelineId();
+            if (remembered && data.pipelines.some((p) => p.id === remembered)) select.value = remembered;
+            await loadSteps();
+        } catch (err) {
+            select.disabled = true;
+            el("postprocessSteps").textContent = "could not load pipelines (" + err.message + ")";
+        }
+    }
+
+    async function loadSteps() {
+        const target = el("postprocessSteps");
+        const pipelineId = el("postprocessPipelineSelect").value;
+        el("postprocessRunBtn").disabled = true;
+        if (!pipelineId) return;
+        target.textContent = "Loading...";
+        try {
+            const res = await fetch(`${API}/pipelines/${encodeURIComponent(pipelineId)}`);
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            if (el("postprocessPipelineSelect").value !== pipelineId) return; // selection moved on
+            const names = new Map((data.customScripts || []).map((s) => [s.id, s.name]));
+            const enabled = (data.steps || []).filter((s) => s.enabled)
+                .map((s) => s.type === "custom" ? (names.get(s.scriptId) || "custom script") : s.type);
+            target.textContent = enabled.length ? enabled.join(" → ") : "none (enable steps on the Post-processing page first)";
+            el("postprocessRunBtn").disabled = enabled.length === 0 || state.running;
+            try { localStorage.setItem(pipelineStorageKey, pipelineId); } catch (err) { /* not remembered */ }
+        } catch (err) {
+            target.textContent = "could not load pipeline (" + err.message + ")";
+        }
+    }
+
+    const JOBS_PAGE_SIZE = 10;
+
+    // One page of jobs, newest first (so a running job is always on page one).
+    async function loadJobs(offset = 0) {
+        const body = el("postprocessJobs");
+        const pager = el("postprocessJobsPager");
+        body.textContent = "";
+        pager.textContent = "";
+        try {
+            const data = await Paging.fetchPage(`${runApi()}/postprocessed`, offset, JOBS_PAGE_SIZE);
+            Paging.renderPager(pager, data, (next) => loadJobs(next));
+            if (!data.jobs.length) {
+                const row = body.insertRow();
+                const cell = row.insertCell();
+                cell.colSpan = 5;
+                cell.className = "text-muted";
+                cell.textContent = "No post-processing runs yet.";
+                return data.jobs;
+            }
+            for (const job of data.jobs) {
+                const row = body.insertRow();
+                row.insertCell().textContent = job.startedAt ? new Date(job.startedAt).toLocaleString() : job.jobId;
+                row.insertCell().textContent = [job.pipelineName ? `[${job.pipelineName}]` : "", job.name || ""].filter(Boolean).join(" ");
+                row.insertCell().textContent = job.steps.join(" → ");
+                row.insertCell().textContent = job.state === "completed"
+                    ? `completed (${job.processed} image(s))` : job.state;
+                const actions = row.insertCell();
+                if (job.state === "completed") {
+                    const view = document.createElement("button");
+                    view.type = "button";
+                    view.className = "btn btn-sm btn-secondary";
+                    view.textContent = "View";
+                    view.addEventListener("click", () => openViewer(job.jobId));
+                    actions.appendChild(view);
+                }
+            }
+            return data.jobs;
+        } catch (err) {
+            const row = body.insertRow();
+            const cell = row.insertCell();
+            cell.colSpan = 5;
+            cell.className = "text-danger";
+            cell.textContent = "Could not load post-processing runs: " + err.message;
+            return [];
+        }
+    }
+
+    // Viewer: one full image at a time plus a strip of small thumbnails around it. Names come
+    // from the server a page at a time (Paging.ImageCursor), never the whole output folder.
+    const STRIP_SIZE = 12;
+    const STRIP_THUMB_PX = 96;
+
+    function postprocessedImageUrl(jobId, name, thumb) {
+        const url = `${runApi()}/postprocessed/${encodeURIComponent(jobId)}/images/${encodeURIComponent(name)}`;
+        return thumb ? `${url}?thumb=${thumb}` : url;
+    }
+
+    async function renderStrip(v, index) {
+        const strip = el("postprocessStrip");
+        const first = Math.floor(index / STRIP_SIZE) * STRIP_SIZE;
+        if (strip.dataset.first === `${v.jobId}:${first}`) {
+            for (const t of strip.children) t.classList.toggle("border-primary", Number(t.dataset.index) === index);
+            return;
+        }
+        const count = Math.min(STRIP_SIZE, v.cursor.total - first);
+        const items = await Promise.all(Array.from({ length: count }, (_, k) => v.cursor.at(first + k)));
+        if (state.viewer !== v) return;
+        strip.textContent = "";
+        strip.dataset.first = `${v.jobId}:${first}`;
+        for (const item of items) {
+            if (!item.name) continue;
+            const thumb = document.createElement("img");
+            thumb.src = postprocessedImageUrl(v.jobId, item.name, STRIP_THUMB_PX);
+            thumb.loading = "lazy";
+            thumb.decoding = "async";
+            thumb.alt = item.name;
+            thumb.title = item.name;
+            thumb.dataset.index = item.index;
+            thumb.className = "m-1 border" + (item.index === index ? " border-primary" : "");
+            thumb.style.cssText = `width:${STRIP_THUMB_PX}px;height:${STRIP_THUMB_PX}px;object-fit:contain;cursor:pointer;`;
+            thumb.addEventListener("click", () => { v.index = item.index; showViewerImage(); });
+            strip.appendChild(thumb);
+        }
+    }
+
+    async function showViewerImage() {
+        const v = state.viewer;
+        if (!v.cursor || !v.cursor.total) {
+            el("postprocessImg").removeAttribute("src");
+            el("postprocessCounter").textContent = "No images";
+            el("postprocessStrip").textContent = "";
+            return;
+        }
+        const seq = (v.seq = (v.seq || 0) + 1);
+        try {
+            const current = await v.cursor.at(v.index);
+            if (state.viewer !== v || seq !== v.seq) return; // a newer click already moved on
+            v.index = current.index;
+            el("postprocessImg").src = postprocessedImageUrl(v.jobId, current.name);
+            el("postprocessCounter").textContent = `${current.index + 1} / ${v.cursor.total} — ${current.name}`;
+            renderStrip(v, current.index);
+        } catch (err) {
+            el("postprocessCounter").textContent = "Could not load images: " + err.message;
+        }
+    }
+
+    async function openViewer(jobId) {
+        el("postprocessViewer").classList.remove("d-none");
+        el("postprocessStrip").textContent = "";
+        delete el("postprocessStrip").dataset.first;
+        const v = { jobId, cursor: new Paging.ImageCursor(`${runApi()}/postprocessed/${encodeURIComponent(jobId)}/images`), index: 0 };
+        state.viewer = v;
+        try {
+            await v.cursor.init();
+        } catch (err) {
+            v.cursor = null;
+        }
+        if (state.viewer === v) showViewerImage();
+    }
+
+    async function pollJob(jobId) {
+        for (;;) {
+            const res = await fetch(`${API}/jobs/${encodeURIComponent(jobId)}`);
+            const job = await res.json();
+            if (!res.ok || !job.success) throw new Error(job.error || "Could not read job status");
+            showProgress(job);
+            if (job.state !== "running") return job;
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+    }
+
+    async function run() {
+        const btn = el("postprocessRunBtn");
+        const pipelineId = el("postprocessPipelineSelect").value;
+        if (!pipelineId) {
+            alert("Pick a post-processing pipeline first.");
+            return;
+        }
+        btn.disabled = true;
+        state.running = true;
+        try {
+            const res = await fetch(`${runApi()}/apply`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ pipelineId, name: el("postprocessName").value }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            el("postprocessName").value = "";
+            showProgress({ state: "running", total: 0, processed: 0, skipped: 0 });
+            loadJobs();
+            const job = await pollJob(data.jobId);
+            await loadJobs();
+            if (job.state === "completed") openViewer(data.jobId);
+        } catch (err) {
+            alert("Could not post-process this run.\nReason: " + err.message);
+        } finally {
+            state.running = false;
+            btn.disabled = !el("postprocessPipelineSelect").value;
+        }
+    }
+
+    async function open(runId, runName) {
+        state.runId = runId;
+        state.viewer = { jobId: null, cursor: null, index: 0 };
+        el("postprocessModalTitle").textContent = `Post-process — ${runName}`;
+        el("postprocessProgressWrap").classList.add("d-none");
+        el("postprocessViewer").classList.add("d-none");
+        loadPipelines();
+        const jobs = await loadJobs();
+        // Re-attach to a job still running from an earlier visit.
+        const running = jobs.find((j) => j.state === "running");
+        if (running) {
+            state.running = true;
+            el("postprocessRunBtn").disabled = true;
+            pollJob(running.jobId).then(loadJobs).catch(() => {}).finally(() => {
+                state.running = false;
+                loadSteps();
+            });
+        }
+    }
+
+    document.addEventListener("click", (e) => {
+        const btn = e.target.closest(".postprocess-btn");
+        if (btn) open(btn.dataset.runId, btn.dataset.runName);
+    });
+    el("postprocessRunBtn").addEventListener("click", run);
+    el("postprocessPipelineSelect").addEventListener("change", loadSteps);
+    el("postprocessPrev").addEventListener("click", () => { state.viewer.index--; showViewerImage(); });
+    el("postprocessNext").addEventListener("click", () => { state.viewer.index++; showViewerImage(); });
+})();
 </script>
 <%- include('includes/footer') %>
 
