@@ -61,7 +61,7 @@
             <div class="card mb-4">
                 <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
                     <span>Pipeline</span>
-                    <span class="text-muted" style="font-size: 0.8rem;">Drag <i class="fa fa-arrows"></i> to reorder</span>
+                    <span class="text-muted" style="font-size: 0.8rem;">Drag the &#9776; handle to reorder</span>
                 </div>
                 <div class="card-body">
                     <ul id="pipelineList" class="list-group mb-3"></ul>
@@ -119,6 +119,31 @@
     </div>
 </div>
 
+<style>
+    #pipelineList .drag-handle {
+        cursor: grab;
+        user-select: none;
+        padding: 0 0.25rem;
+        line-height: 1;
+        font-size: 1.1rem;
+    }
+    #pipelineList .drag-handle:active { cursor: grabbing; }
+    #pipelineList .drag-handle:focus { outline: 2px solid #007bff; outline-offset: 1px; }
+    #pipelineList .list-group-item.dragging { opacity: 0.4; }
+    /* Drop line: zero net height (negative margins) so showing it never shifts the cards. */
+    #pipelineList .pipeline-drop-indicator {
+        list-style: none;
+        height: 0;
+        margin: -2px 0;
+        border-top: 4px solid #007bff;
+        border-radius: 2px;
+        position: relative;
+        z-index: 3;
+        pointer-events: none;
+    }
+</style>
+
+<script src="/js/pipelineReorder.js"></script>
 <script>
     const PREPROCESSING_API = "/api/v2/projects/<%= Admin %>/<%= PName %>/preprocessing";
 
@@ -262,12 +287,15 @@
             .forEach((step) => {
                 const li = document.createElement("li");
                 li.className = "list-group-item";
-                li.draggable = true;
+                // Not draggable by default: PipelineReorder turns this on only while the handle
+                // is pressed, so sliders and other inputs can be dragged without moving the card.
+                li.draggable = false;
                 li.dataset.stepId = step.id;
                 li.innerHTML = `
                     <div class="d-flex justify-content-between align-items-start">
                         <div class="d-flex align-items-center">
-                            <span class="mr-2" style="cursor: grab;" title="Drag to reorder">&#9776;</span>
+                            <span class="mr-2 drag-handle" role="button" tabindex="0" title="Drag to reorder (or use arrow keys)"
+                                aria-label="Reorder ${stepLabel(step)}: drag, or press up/down arrow">&#9776;</span>
                             <input type="checkbox" class="mr-2 step-enabled" data-toggle="toggle" data-onstyle="success" data-size="sm" ${step.enabled ? "checked" : ""}>
                             <strong>${stepLabel(step)}</strong>
                         </div>
@@ -331,21 +359,6 @@
                     });
                 });
 
-                li.addEventListener("dragstart", (e) => {
-                    e.dataTransfer.setData("text/plain", step.id);
-                    e.dataTransfer.effectAllowed = "move";
-                });
-                li.addEventListener("dragover", (e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                });
-                li.addEventListener("drop", (e) => {
-                    e.preventDefault();
-                    const draggedId = e.dataTransfer.getData("text/plain");
-                    if (draggedId === step.id) return;
-                    reorderPipeline(draggedId, step.id);
-                });
-
                 list.appendChild(li);
             });
 
@@ -354,16 +367,16 @@
         }
     }
 
-    function reorderPipeline(draggedId, targetId) {
+    function reorderPipeline(draggedId, targetId, position) {
         const ordered = pipeline.slice().sort((a, b) => a.order - b.order);
-        const fromIdx = ordered.findIndex((s) => s.id === draggedId);
-        const toIdx = ordered.findIndex((s) => s.id === targetId);
-        if (fromIdx === -1 || toIdx === -1) return;
-        const [moved] = ordered.splice(fromIdx, 1);
-        ordered.splice(toIdx, 0, moved);
-        ordered.forEach((s, i) => { s.order = i; });
-        pipeline = ordered;
+        const moved = PipelineReorder.moveItem(ordered, draggedId, targetId, position);
+        if (!moved) return;
+        moved.forEach((s, i) => { s.order = i; });
+        pipeline = moved;
         renderPipeline();
+        // Keep keyboard focus on the moved step's handle so arrow keys can keep moving it.
+        const handle = document.querySelector(`#pipelineList [data-step-id="${CSS.escape(draggedId)}"] .drag-handle`);
+        if (handle && document.activeElement === document.body) handle.focus();
     }
 
     function addStep(type) {
@@ -707,6 +720,10 @@
     });
 
     document.addEventListener("DOMContentLoaded", () => {
+        PipelineReorder.attach(document.getElementById("pipelineList"), {
+            handleSelector: ".drag-handle",
+            onReorder: reorderPipeline,
+        });
         loadPipeline();
         loadBatches();
     });
