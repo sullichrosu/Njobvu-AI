@@ -290,7 +290,11 @@ describe('Pre-processing Pipeline Routes', () => {
             expect(res.statusCode).toBe(200);
             expect(res.body.success).toBe(true);
             expect(res.body.pipeline).toEqual([
-                { id: 's1', type: 'resize', enabled: true, order: 0, params: { width: 640 } },
+                // Missing keys come back filled with the step's defaults.
+                {
+                    id: 's1', type: 'resize', enabled: true, order: 0,
+                    params: { width: 640, height: 640, keepAspectRatio: true, interpolation: 'linear' },
+                },
             ]);
             expect(res.body.customScripts).toEqual([
                 { id: 'c1', name: 'my_script.py', filename: 'c1-my_script.py', uploadedAt: '2026-01-01T00:00:00.000Z', pythonPath: null },
@@ -763,7 +767,7 @@ describe('Pre-processing Pipeline Routes', () => {
             expect(arg('--images')).toBe(path.join(logsDir, 'run-done', 'images'));
             expect(arg('--output')).toBe(path.join(logsDir, 'run-done', 'postprocessing', jobId));
             expect(JSON.parse(fs.readFileSync(arg('--manifest'), 'utf8')).steps).toEqual([
-                { type: 'resize', order: 0, params: { width: 32 } },
+                { type: 'resize', order: 0, params: { width: 32, height: 640, keepAspectRatio: true, interpolation: 'linear' } },
             ]);
 
             const status = await request(app)
@@ -865,6 +869,71 @@ describe('Pre-processing Pipeline Routes', () => {
                 .set('Cookie', cookie);
             expect([400, 404]).toContain(escape.statusCode);
             expect(execFile).not.toHaveBeenCalled();
+        });
+    });
+    // Regression: what the browser actually sends for each built-in step reaches
+    // run_pipeline.py with the right types. An emptied number box used to arrive as null
+    // (NaN -> JSON null) and `int(None)` failed the whole job.
+    describe('built-in step params reach the runner well-typed', () => {
+        const { BUILTIN_STEP_SCHEMAS, defaultStepParams } = require('../../utils/preprocessingSteps');
+        const cookie = ['Username=testuser'];
+
+        // One realistic browser payload per step: a moved slider (number), an emptied box
+        // (null after JSON), and a value only an older/hand-edited row would have.
+        const BROWSER_EDITS = {
+            illumination_normalization: { method: 'histogram_equalization', clipLimit: null, tileGridSize: '4' },
+            resize: { width: null, height: 50, keepAspectRatio: false, interpolation: 'cubic' },
+            rotate: { angle: 45, expand: 'true' },
+            crop: { top: 10, bottom: null, left: '20', right: 999 },
+            pad: { top: null, bottom: 10, left: 5.6, right: 'abc', mode: 'reflect', color: '#FF0000' },
+            noise: { type: 'salt_pepper', amount: null },
+        };
+        const EXPECTED = {
+            illumination_normalization: { method: 'histogram_equalization', clipLimit: 2, tileGridSize: 4 },
+            resize: { width: 640, height: 50, keepAspectRatio: false, interpolation: 'cubic' },
+            rotate: { angle: 45, expand: true },
+            crop: { top: 10, bottom: 0, left: 20, right: 45 },
+            pad: { top: 0, bottom: 10, left: 6, right: 0, mode: 'reflect', color: '#ff0000' },
+            noise: { type: 'salt_pepper', amount: 0.05 },
+        };
+
+        it('has a case for every built-in step', () => {
+            expect(Object.keys(BROWSER_EDITS).sort()).toEqual(Object.keys(BUILTIN_STEP_SCHEMAS).sort());
+        });
+
+        describe.each(Object.keys(BROWSER_EDITS))('%s', (type) => {
+            it('is saved typed, clamped and defaulted (never null)', async () => {
+                const browserBody = JSON.parse(JSON.stringify({
+                    pipeline: [{ type, enabled: true, order: 0, params: BROWSER_EDITS[type] }],
+                }));
+
+                const res = await request(app)
+                    .put('/api/v2/projects/testuser/test-project/preprocessing')
+                    .set('Cookie', cookie)
+                    .send(browserBody);
+
+                expect(res.statusCode).toBe(200);
+                const [, steps] = queries.project.replacePipeline.mock.calls[0];
+                expect(steps[0].params).toEqual(EXPECTED[type]);
+            });
+
+            it('is repaired in the manifest when an older saved row holds nulls', async () => {
+                const legacy = Object.fromEntries(Object.keys(BUILTIN_STEP_SCHEMAS[type]).map((k) => [k, null]));
+                queries.project.getPipeline.mockResolvedValueOnce({
+                    success: true,
+                    rows: [{ StepId: 's1', StepType: type, ScriptId: null, Enabled: 1, StepOrder: 0, Params: JSON.stringify(legacy) }],
+                });
+                execFile.mockImplementationOnce(() => {});
+
+                const res = await request(app)
+                    .post('/api/v2/projects/testuser/test-project/preprocessing/apply')
+                    .set('Cookie', cookie);
+
+                expect(res.statusCode).toBe(200);
+                const args = execFile.mock.calls[0][1];
+                const manifest = JSON.parse(fs.readFileSync(args[args.indexOf('--manifest') + 1], 'utf8'));
+                expect(manifest.steps).toEqual([{ type, order: 0, params: defaultStepParams(type) }]);
+            });
         });
     });
 });

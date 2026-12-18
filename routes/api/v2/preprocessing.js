@@ -6,6 +6,7 @@ const queries = require("../../../queries/queries");
 const config = require("../../../utils/config");
 const { sanitizeCode } = require("../../../utils/sandboxedPythonRunner");
 const batches = require("../../../utils/preprocessingBatches");
+const { normalizeStepParams } = require("../../../utils/preprocessingSteps");
 
 const BUILTIN_STEP_TYPES = new Set([
     "illumination_normalization",
@@ -167,7 +168,7 @@ async function getPreprocessingPipeline(req, res) {
                 scriptId: row.ScriptId || undefined,
                 enabled: !!row.Enabled,
                 order: row.StepOrder,
-                params: JSON.parse(row.Params || "{}"),
+                params: normalizeStepParams(row.StepType, JSON.parse(row.Params || "{}")),
             })),
             customScripts: (scripts.rows || scripts || []).map((row) => ({
                 id: row.ScriptId,
@@ -214,7 +215,8 @@ async function savePreprocessingPipeline(req, res) {
             scriptId: step.type === "custom" ? step.scriptId : null,
             enabled: !!step.enabled,
             order: index,
-            params: step.params || {},
+            // Typed/clamped/defaulted here so the runner never sees null or a string number.
+            params: normalizeStepParams(step.type, step.params),
         }));
 
         await queries.project.replacePipeline(projectPath, normalizedSteps);
@@ -370,7 +372,7 @@ async function loadEnabledSteps(projectPath) {
             const step = {
                 type: row.StepType,
                 order: row.StepOrder,
-                params: JSON.parse(row.Params || "{}"),
+                params: normalizeStepParams(row.StepType, JSON.parse(row.Params || "{}")),
             };
             if (row.StepType === "custom") {
                 const script = scriptsById.get(row.ScriptId);

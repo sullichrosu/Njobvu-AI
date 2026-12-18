@@ -328,10 +328,26 @@
                         let value = e.target.type === "checkbox" ? e.target.checked : e.target.value;
                         if (e.target.type === "range" || e.target.type === "number") {
                             value = parseFloat(value);
+                            // An emptied or half-typed number box is NaN; keep the last good
+                            // value instead of saving null (which used to fail the whole job).
+                            if (Number.isNaN(value)) return;
                             if (input.type === "range" && numberBox) numberBox.value = value;
                         }
                         step.params[key] = value;
                     });
+                    if (input.type === "number") {
+                        // On commit, clamp to the field's range and show the value actually used.
+                        input.addEventListener("change", () => {
+                            const min = parseFloat(input.min);
+                            const max = parseFloat(input.max);
+                            let typed = parseFloat(input.value);
+                            if (Number.isNaN(typed)) typed = step.params[key];
+                            if (!Number.isNaN(min)) typed = Math.max(min, typed);
+                            if (!Number.isNaN(max)) typed = Math.min(max, typed);
+                            input.value = typed;
+                            step.params[key] = typed;
+                        });
+                    }
                 });
 
                 // Typed values for sliders: update the slider live while typing (when the number
@@ -482,19 +498,24 @@
         }
     }
 
+    // Saves the pipeline exactly as shown and reloads the server's normalized copy.
+    async function persistPipeline() {
+        const res = await fetch(PREPROCESSING_API, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pipeline: serializePipeline() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || "Failed to save pipeline");
+        await loadPipeline();
+    }
+
     async function savePipeline() {
         const status = document.getElementById("pipelineStatus");
         status.textContent = "Saving...";
         try {
-            const res = await fetch(PREPROCESSING_API, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ pipeline: serializePipeline() }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || "Failed to save pipeline");
+            await persistPipeline();
             status.textContent = "Pipeline saved.";
-            await loadPipeline();
         } catch (err) {
             status.textContent = "";
             alert("Could not save pipeline.\nReason: " + err.message);
@@ -562,8 +583,13 @@
         const status = document.getElementById("pipelineStatus");
         const btn = document.getElementById("applyAllBtn");
         btn.disabled = true;
-        status.textContent = "Starting pre-processing job...";
+        status.textContent = "Saving pipeline...";
         try {
+            // The server runs the saved pipeline, so save first: otherwise slider edits made
+            // since the last Save were silently ignored (a new rotate/crop/pad step ran with
+            // its all-zero defaults and left every image unchanged).
+            await persistPipeline();
+            status.textContent = "Starting pre-processing job...";
             const res = await fetch(`${PREPROCESSING_API}/apply`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },

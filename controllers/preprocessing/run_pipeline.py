@@ -25,6 +25,32 @@ import cv2
 import numpy as np
 
 
+def num(params, key, default):
+    """params[key] as a float, or `default` when missing, null, non-numeric or non-finite.
+
+    The web UI used to send null for an emptied number box; routes/api/v2/preprocessing.js
+    now normalizes params, but a manifest from an older row must not crash the whole job."""
+    value = params.get(key, default)
+    if isinstance(value, bool):
+        return float(default)
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return value if np.isfinite(value) else float(default)
+
+
+def inum(params, key, default):
+    return int(round(num(params, key, default)))
+
+
+def flag(params, key, default=False):
+    value = params.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def apply_illumination_normalization(img, params):
     method = params.get("method", "clahe")
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
@@ -32,8 +58,8 @@ def apply_illumination_normalization(img, params):
     if method == "histogram_equalization":
         normalized = cv2.equalizeHist(gray)
     else:
-        clip_limit = float(params.get("clipLimit", 2.0))
-        tile_grid_size = max(1, int(params.get("tileGridSize", 8)))
+        clip_limit = num(params, "clipLimit", 2.0)
+        tile_grid_size = max(1, inum(params, "tileGridSize", 8))
         clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(tile_grid_size, tile_grid_size))
         normalized = clahe.apply(gray)
 
@@ -48,11 +74,11 @@ INTERPOLATIONS = {
 
 
 def apply_resize(img, params):
-    width = max(1, int(params.get("width", 640)))
-    height = max(1, int(params.get("height", 640)))
+    width = max(1, inum(params, "width", 640))
+    height = max(1, inum(params, "height", 640))
     interpolation = INTERPOLATIONS.get(params.get("interpolation"), cv2.INTER_LINEAR)
 
-    if params.get("keepAspectRatio"):
+    if flag(params, "keepAspectRatio"):
         h, w = img.shape[:2]
         scale = min(width / w, height / h)
         target = (max(1, int(w * scale)), max(1, int(h * scale)))
@@ -63,11 +89,11 @@ def apply_resize(img, params):
 
 def rotation_matrix(h, w, params):
     """2x3 affine (source px -> output px) and output (width, height) for a rotate step."""
-    angle = float(params.get("angle", 0))
+    angle = num(params, "angle", 0)
     center = (w / 2, h / 2)
     matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
 
-    if params.get("expand"):
+    if flag(params, "expand"):
         cos = abs(matrix[0, 0])
         sin = abs(matrix[0, 1])
         new_w = int((h * sin) + (w * cos))
@@ -86,10 +112,10 @@ def apply_rotate(img, params):
 
 
 def crop_box(h, w, params):
-    top = float(params.get("top", 0))
-    bottom = float(params.get("bottom", 0))
-    left = float(params.get("left", 0))
-    right = float(params.get("right", 0))
+    top = num(params, "top", 0)
+    bottom = num(params, "bottom", 0)
+    left = num(params, "left", 0)
+    right = num(params, "right", 0)
 
     y0 = int(h * top / 100)
     y1 = h - int(h * bottom / 100)
@@ -131,10 +157,10 @@ def hex_to_bgr(value):
 
 
 def apply_pad(img, params):
-    top = max(0, int(params.get("top", 0)))
-    bottom = max(0, int(params.get("bottom", 0)))
-    left = max(0, int(params.get("left", 0)))
-    right = max(0, int(params.get("right", 0)))
+    top = max(0, inum(params, "top", 0))
+    bottom = max(0, inum(params, "bottom", 0))
+    left = max(0, inum(params, "left", 0))
+    right = max(0, inum(params, "right", 0))
     mode = PAD_MODES.get(params.get("mode"), cv2.BORDER_CONSTANT)
     color = hex_to_bgr(params.get("color"))
 
@@ -142,7 +168,7 @@ def apply_pad(img, params):
 
 
 def apply_noise(img, params):
-    amount = float(params.get("amount", 0.05))
+    amount = num(params, "amount", 0.05)
 
     if params.get("type") == "salt_pepper":
         noisy = img.copy()
@@ -275,7 +301,7 @@ def step_transform(step, params, before_shape, after_shape):
         x0, y0, _, _ = crop_box(bh, bw, params)
         m[0, 2], m[1, 2] = -x0, -y0
     elif step_type == "pad":
-        m[0, 2], m[1, 2] = max(0, int(params.get("left", 0))), max(0, int(params.get("top", 0)))
+        m[0, 2], m[1, 2] = max(0, inum(params, "left", 0)), max(0, inum(params, "top", 0))
     elif step_type == "rotate":
         m[:2, :] = rotation_matrix(bh, bw, params)[0]
     elif (bh, bw) != (ah, aw):  # resize, or a custom step that rescaled
