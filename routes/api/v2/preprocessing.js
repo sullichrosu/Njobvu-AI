@@ -7,6 +7,8 @@ const config = require("../../../utils/config");
 const { sanitizeCode } = require("../../../utils/sandboxedPythonRunner");
 const batches = require("../../../utils/preprocessingBatches");
 const { normalizeStepParams } = require("../../../utils/preprocessingSteps");
+const { IMAGE_PAGE, LIST_PAGE, pageFromRequest, pageBody } = require("../../../utils/pagination");
+const { sendImage } = require("../../../utils/imageThumbnails");
 
 const BUILTIN_STEP_TYPES = new Set([
     "illumination_normalization",
@@ -285,11 +287,13 @@ async function createPipelineRecord(projectPath, name, kind) {
 }
 
 /**
- * GET /api/v2/projects/:admin/:projectName/preprocessing/pipelines?kind=pre|post
+ * GET /api/v2/projects/:admin/:projectName/preprocessing/pipelines?kind=pre|post&limit=&offset=
  */
 async function listPipelines(req, res) {
     const projectPath = authorizeProject(req, res);
     if (!projectPath) return;
+    const page = pageFromRequest(req, res, LIST_PAGE);
+    if (!page) return;
 
     const kind = req.query.kind;
     if (kind !== undefined && !PIPELINE_KINDS.has(kind)) {
@@ -299,7 +303,7 @@ async function listPipelines(req, res) {
     try {
         await ensureSchema(projectPath);
         const rows = rowsOf(await queries.project.listPipelines(projectPath, kind));
-        return res.status(200).json({ success: true, pipelines: rows.map(serializePipelineRow) });
+        return res.status(200).json(pageBody("pipelines", rows.map(serializePipelineRow), page));
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error listing pipelines" });
@@ -986,12 +990,15 @@ async function listInferenceRunPostprocessing(req, res) {
     const projectPath = authorizeProject(req, res);
     if (!projectPath) return;
 
+    const page = pageFromRequest(req, res, LIST_PAGE);
+    if (!page) return;
+
     const run = batches.resolveInferenceRun(projectPath, req.params.runId);
     if (run.error) {
         return res.status(run.status).json({ success: false, error: run.error });
     }
 
-    return res.status(200).json({ success: true, jobs: batches.listPostprocessJobs(projectPath, run) });
+    return res.status(200).json(pageBody("jobs", batches.listPostprocessJobs(projectPath, run), page));
 }
 
 /**
@@ -1009,14 +1016,19 @@ async function listPostprocessedImages(req, res) {
     if (!dir) {
         return res.status(400).json({ success: false, error: "Invalid job id" });
     }
+    const page = pageFromRequest(req, res, IMAGE_PAGE);
+    if (!page) return;
 
-    let images;
     try {
-        images = batches.listImageFiles(dir);
+        const images = await batches.listImageFilesAsync(dir);
+        if (!images) {
+            return res.status(404).json({ success: false, error: "Post-processing output not found" });
+        }
+        return res.status(200).json(pageBody("images", images, page));
     } catch (err) {
-        return res.status(404).json({ success: false, error: "Post-processing output not found" });
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error listing post-processed images" });
     }
-    return res.status(200).json({ success: true, images });
 }
 
 /**
@@ -1045,7 +1057,7 @@ async function getPostprocessedImage(req, res) {
     if (!fs.existsSync(filePath)) {
         return res.status(404).json({ success: false, error: "Image not found" });
     }
-    return res.sendFile(filePath);
+    return sendImage(req, res, filePath);
 }
 
 function tailOf(text) {
@@ -1103,7 +1115,10 @@ async function listPreprocessingBatches(req, res) {
     const projectPath = authorizeProject(req, res);
     if (!projectPath) return;
 
-    return res.status(200).json({ success: true, batches: batches.listBatches(projectPath) });
+    const page = pageFromRequest(req, res, LIST_PAGE);
+    if (!page) return;
+
+    return res.status(200).json(pageBody("batches", batches.listBatches(projectPath), page));
 }
 
 /**
@@ -1147,20 +1162,30 @@ async function listPreprocessingBatchImages(req, res) {
     if (!projectPath) return;
 
     const { jobId } = req.params;
-    const images = jobId === "original"
-        ? batches.listImageFiles(path.join(projectPath, "images"))
-        : batches.listBatchImages(projectPath, jobId);
-
-    if (!images) {
+    const dir = jobId === "original" ? path.join(projectPath, "images") : batches.batchDir(projectPath, jobId);
+    if (!dir) {
         return res.status(404).json({ success: false, error: "Batch not found" });
     }
-    return res.status(200).json({ success: true, images });
+    const page = pageFromRequest(req, res, IMAGE_PAGE);
+    if (!page) return;
+
+    try {
+        const images = await batches.listImageFilesAsync(dir);
+        if (!images) {
+            return res.status(404).json({ success: false, error: "Batch not found" });
+        }
+        return res.status(200).json(pageBody("images", images, page));
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error listing batch images" });
+    }
 }
 
 /**
  * GET /api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId/images/:name
  *
  * Streams one image from a batch (or from the originals when `jobId` is "original").
+ * `?thumb=<px>` returns a small WebP thumbnail instead (see utils/imageThumbnails.js).
  */
 async function getPreprocessingBatchImage(req, res) {
     const projectPath = authorizeProject(req, res);
@@ -1180,7 +1205,7 @@ async function getPreprocessingBatchImage(req, res) {
     if (!fs.existsSync(filePath)) {
         return res.status(404).json({ success: false, error: "Image not found" });
     }
-    return res.sendFile(filePath);
+    return sendImage(req, res, filePath);
 }
 
 /**

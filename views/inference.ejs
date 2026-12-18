@@ -1,5 +1,6 @@
 <%- include('includes/header') %>
 <%- include('includes/inferenceNav', { activePage }) %>
+<script src="/js/paging.js"></script>
 
 <%
     const imageExtensions = [
@@ -350,32 +351,38 @@ function buildPath(data, filename) {
     return data.basePath + filename;
 }
 
-function updateImage(runId) {
+// Images are listed by the server one page at a time (Paging.ImageCursor), so a run with
+// thousands of outputs never ships its whole file list; only the shown image and its two
+// neighbours are fetched.
+async function updateImage(runId) {
     const data = window.carouselData[runId];
-    if (!data || data.images.length === 0) return;
+    if (!data || !data.cursor || data.cursor.total === 0) return;
 
     const imgEl = document.getElementById("carousel-img-" + runId);
     const counterEl = document.getElementById("carousel-counter-" + runId);
+    const seq = (data.seq = (data.seq || 0) + 1);
 
-    const idx = ((data.index % data.images.length) + data.images.length) % data.images.length;
-    data.index = idx;
+    try {
+        const current = await data.cursor.at(data.index);
+        if (seq !== data.seq) return; // a newer click already moved on
+        data.index = current.index;
+        if (current.name) imgEl.src = buildPath(data, current.name);
+        counterEl.textContent = (current.index + 1) + " / " + data.cursor.total;
 
-    imgEl.src = buildPath(data, data.images[idx]);
-
-    counterEl.textContent = (idx + 1) + " / " + data.images.length;
-
-    preload(runId, idx + 1);
-    preload(runId, idx - 1);
+        preload(runId, current.index + 1);
+        preload(runId, current.index - 1);
+    } catch (err) {
+        counterEl.textContent = "Could not load images: " + err.message;
+    }
 }
 
-function preload(runId, idx) {
+async function preload(runId, idx) {
     const data = window.carouselData[runId];
-    if (!data) return;
-
-    const normalized = ((idx % data.images.length) + data.images.length) % data.images.length;
-    const img = new Image();
-
-    img.src = buildPath(data, data.images[normalized]);
+    if (!data || !data.cursor) return;
+    try {
+        const { name } = await data.cursor.at(idx);
+        if (name) new Image().src = buildPath(data, name);
+    } catch (err) { /* only a preload */ }
 }
 
 function carouselNext(runId) {
@@ -403,20 +410,18 @@ async function initCarousel(runId) {
 
     if (!data.loaded) {
         try {
-            const response = await fetch(
-                `/runs/${data.runId}/images?Admin=<%= Admin %>&PName=<%= PName %>`
+            data.cursor = new Paging.ImageCursor(
+                `/runs/${encodeURIComponent(data.runId)}/images?Admin=<%= encodeURIComponent(Admin) %>&PName=<%= encodeURIComponent(PName) %>`
             );
-
-            const result = await response.json();
-
-            data.images = result.images || [];
+            await data.cursor.init();
             data.loaded = true;
         } catch (err) {
+            data.cursor = null;
             console.error("Failed to load images", err);
         }
     }
 
-    if (data.images.length > 0) {
+    if (data.cursor && data.cursor.total > 0) {
         updateImage(runId);
     } else {
         const counterEl = document.getElementById("carousel-counter-" + runId);
@@ -548,6 +553,7 @@ document.addEventListener("click", async function (e) {
                     </thead>
                     <tbody id="postprocessJobs"></tbody>
                 </table>
+                <div id="postprocessJobsPager" class="d-flex justify-content-center align-items-center mb-3"></div>
 
                 <div id="postprocessViewer" class="d-none">
                     <div style="position: relative; height: 60vh; display: flex; align-items: center; justify-content: center;">
@@ -558,6 +564,7 @@ document.addEventListener("click", async function (e) {
                             style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); opacity: 0.7;">▶</button>
                     </div>
                     <div class="text-center mt-2"><span id="postprocessCounter"></span></div>
+                    <div id="postprocessStrip" class="d-flex flex-wrap justify-content-center mt-2"></div>
                 </div>
             </div>
         </div>
@@ -567,7 +574,7 @@ document.addEventListener("click", async function (e) {
 <script>
 (function () {
     const API = "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing";
-    const state = { runId: null, pipelines: [], running: false, viewer: { jobId: null, images: [], index: 0 } };
+    const state = { runId: null, pipelines: [], running: false, viewer: { jobId: null, cursor: null, index: 0 } };
 
     const el = (id) => document.getElementById(id);
     const runApi = () => `${API}/inference-runs/${encodeURIComponent(state.runId)}`;
@@ -604,9 +611,8 @@ document.addEventListener("click", async function (e) {
         select.textContent = "";
         runBtn.disabled = true;
         try {
-            const res = await fetch(`${API}/pipelines?kind=post`);
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            // Paged on the server; the dropdown needs them all, so fetch page by page.
+            const data = { pipelines: await Paging.fetchAll(`${API}/pipelines?kind=post`, "pipelines") };
             state.pipelines = data.pipelines;
             if (!data.pipelines.length) {
                 select.add(new Option("No post-processing pipelines yet", ""));
@@ -649,13 +655,17 @@ document.addEventListener("click", async function (e) {
         }
     }
 
-    async function loadJobs() {
+    const JOBS_PAGE_SIZE = 10;
+
+    // One page of jobs, newest first (so a running job is always on page one).
+    async function loadJobs(offset = 0) {
         const body = el("postprocessJobs");
+        const pager = el("postprocessJobsPager");
         body.textContent = "";
+        pager.textContent = "";
         try {
-            const res = await fetch(`${runApi()}/postprocessed`);
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            const data = await Paging.fetchPage(`${runApi()}/postprocessed`, offset, JOBS_PAGE_SIZE);
+            Paging.renderPager(pager, data, (next) => loadJobs(next));
             if (!data.jobs.length) {
                 const row = body.insertRow();
                 const cell = row.insertCell();
@@ -692,30 +702,77 @@ document.addEventListener("click", async function (e) {
         }
     }
 
-    function showViewerImage() {
-        const v = state.viewer;
-        if (!v.images.length) {
-            el("postprocessImg").removeAttribute("src");
-            el("postprocessCounter").textContent = "No images";
+    // Viewer: one full image at a time plus a strip of small thumbnails around it. Names come
+    // from the server a page at a time (Paging.ImageCursor), never the whole output folder.
+    const STRIP_SIZE = 12;
+    const STRIP_THUMB_PX = 96;
+
+    function postprocessedImageUrl(jobId, name, thumb) {
+        const url = `${runApi()}/postprocessed/${encodeURIComponent(jobId)}/images/${encodeURIComponent(name)}`;
+        return thumb ? `${url}?thumb=${thumb}` : url;
+    }
+
+    async function renderStrip(v, index) {
+        const strip = el("postprocessStrip");
+        const first = Math.floor(index / STRIP_SIZE) * STRIP_SIZE;
+        if (strip.dataset.first === `${v.jobId}:${first}`) {
+            for (const t of strip.children) t.classList.toggle("border-primary", Number(t.dataset.index) === index);
             return;
         }
-        v.index = ((v.index % v.images.length) + v.images.length) % v.images.length;
-        el("postprocessImg").src =
-            `${runApi()}/postprocessed/${encodeURIComponent(v.jobId)}/images/${encodeURIComponent(v.images[v.index])}`;
-        el("postprocessCounter").textContent = `${v.index + 1} / ${v.images.length} — ${v.images[v.index]}`;
+        const count = Math.min(STRIP_SIZE, v.cursor.total - first);
+        const items = await Promise.all(Array.from({ length: count }, (_, k) => v.cursor.at(first + k)));
+        if (state.viewer !== v) return;
+        strip.textContent = "";
+        strip.dataset.first = `${v.jobId}:${first}`;
+        for (const item of items) {
+            if (!item.name) continue;
+            const thumb = document.createElement("img");
+            thumb.src = postprocessedImageUrl(v.jobId, item.name, STRIP_THUMB_PX);
+            thumb.loading = "lazy";
+            thumb.decoding = "async";
+            thumb.alt = item.name;
+            thumb.title = item.name;
+            thumb.dataset.index = item.index;
+            thumb.className = "m-1 border" + (item.index === index ? " border-primary" : "");
+            thumb.style.cssText = `width:${STRIP_THUMB_PX}px;height:${STRIP_THUMB_PX}px;object-fit:contain;cursor:pointer;`;
+            thumb.addEventListener("click", () => { v.index = item.index; showViewerImage(); });
+            strip.appendChild(thumb);
+        }
+    }
+
+    async function showViewerImage() {
+        const v = state.viewer;
+        if (!v.cursor || !v.cursor.total) {
+            el("postprocessImg").removeAttribute("src");
+            el("postprocessCounter").textContent = "No images";
+            el("postprocessStrip").textContent = "";
+            return;
+        }
+        const seq = (v.seq = (v.seq || 0) + 1);
+        try {
+            const current = await v.cursor.at(v.index);
+            if (state.viewer !== v || seq !== v.seq) return; // a newer click already moved on
+            v.index = current.index;
+            el("postprocessImg").src = postprocessedImageUrl(v.jobId, current.name);
+            el("postprocessCounter").textContent = `${current.index + 1} / ${v.cursor.total} — ${current.name}`;
+            renderStrip(v, current.index);
+        } catch (err) {
+            el("postprocessCounter").textContent = "Could not load images: " + err.message;
+        }
     }
 
     async function openViewer(jobId) {
         el("postprocessViewer").classList.remove("d-none");
+        el("postprocessStrip").textContent = "";
+        delete el("postprocessStrip").dataset.first;
+        const v = { jobId, cursor: new Paging.ImageCursor(`${runApi()}/postprocessed/${encodeURIComponent(jobId)}/images`), index: 0 };
+        state.viewer = v;
         try {
-            const res = await fetch(`${runApi()}/postprocessed/${encodeURIComponent(jobId)}/images`);
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
-            state.viewer = { jobId, images: data.images, index: 0 };
+            await v.cursor.init();
         } catch (err) {
-            state.viewer = { jobId, images: [], index: 0 };
+            v.cursor = null;
         }
-        showViewerImage();
+        if (state.viewer === v) showViewerImage();
     }
 
     async function pollJob(jobId) {
@@ -762,7 +819,7 @@ document.addEventListener("click", async function (e) {
 
     async function open(runId, runName) {
         state.runId = runId;
-        state.viewer = { jobId: null, images: [], index: 0 };
+        state.viewer = { jobId: null, cursor: null, index: 0 };
         el("postprocessModalTitle").textContent = `Post-process — ${runName}`;
         el("postprocessProgressWrap").classList.add("d-none");
         el("postprocessViewer").classList.add("d-none");

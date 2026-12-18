@@ -1,5 +1,6 @@
 <%- include('../includes/header') %>
 	<%- include('../includes/processingNav', { activePage }) %>
+	<script src="/js/paging.js"></script>
 		<script>
 			// console.log("<%= access.Username%>");
 			if ("<%= access.includes(user)%>" == "false") {
@@ -457,10 +458,10 @@
 				(function loadPreprocessingBatches() {
 					var select = document.getElementById("preprocessing_batch");
 					if (!select) return;
-					fetch("/api/v2/projects/<%= Admin %>/<%= PName %>/preprocessing/batches")
-						.then(function (res) { return res.json(); })
-						.then(function (data) {
-							if (!data.success) return;
+					// The batch list is paged on the server; fetch it one capped page at a time.
+					window.Paging.fetchAll("/api/v2/projects/<%= Admin %>/<%= PName %>/preprocessing/batches", "batches")
+						.then(function (list) {
+							var data = { batches: list };
 							// Grouped by the pre-processing pipeline that produced each batch.
 							var groups = {};
 							data.batches.filter(function (b) { return b.hasTransforms; }).forEach(function (b) {

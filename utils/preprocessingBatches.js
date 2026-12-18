@@ -82,6 +82,30 @@ function listImageFiles(dir) {
         .sort();
 }
 
+/**
+ * Async listImageFiles for request handlers: a folder of 100k images is read without
+ * blocking the event loop. Sorted, so limit/offset pages are stable between requests.
+ * Resolves to null when the folder does not exist.
+ */
+async function listImageFilesAsync(dir) {
+    let entries;
+    try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+        if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+        throw err;
+    }
+    return entries
+        .filter(
+            (e) =>
+                e.isFile() &&
+                !e.name.startsWith(".") &&
+                IMAGE_EXTENSIONS.has(path.extname(e.name).toLowerCase()),
+        )
+        .map((e) => e.name)
+        .sort();
+}
+
 function metaPath(projectPath, jobId) {
     return path.join(projectPath, "preprocessing", "jobs", `${jobId}-meta.json`);
 }
@@ -312,6 +336,7 @@ function listPostprocessJobs(projectPath, run) {
 }
 
 module.exports = {
+    listImageFilesAsync,
     POSTPROCESS_DIR_NAME,
     resolveInferenceRun,
     inferenceRunImagesDir,

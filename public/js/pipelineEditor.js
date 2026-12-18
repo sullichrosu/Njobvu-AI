@@ -10,7 +10,7 @@
 //   editor.selectedPipeline();   // { id, name, kind } or null
 //   await editor.save();         // persists the steps exactly as shown
 //
-// Depends on window.PipelineReorder (public/js/pipelineReorder.js).
+// Depends on window.PipelineReorder (public/js/pipelineReorder.js) and window.Paging (public/js/paging.js).
 (function (root, factory) {
     if (typeof module === "object" && module.exports) {
         module.exports = factory();
@@ -407,8 +407,8 @@
          */
         async function load(wantedId) {
             const query = new URLSearchParams({ kind: KIND });
-            const list = await requestJson(`${API}/pipelines?${query}`);
-            pipelines = list.pipelines;
+            // Paged on the server; a dropdown needs them all, so fetch page by page.
+            pipelines = await window.Paging.fetchAll(`${API}/pipelines?${query}`, "pipelines");
             const target = [wantedId, preferredSelection()].find((id) => id && pipelines.some((p) => p.id === id))
                 || (pipelines[0] && pipelines[0].id) || null;
             if (target) query.set("pipelineId", target);
