@@ -132,12 +132,13 @@
                                         <% if (run_status_inf[i] === "DONE" && user === Admin) { %>
                                             <button
                                                 type="button"
-                                                class="btn btn-info mb-2 postprocess-btn"
+                                                class="btn btn-secondary mb-2 postprocess-btn"
                                                 data-run-id="<%= log_folder_inf[i] %>"
                                                 data-run-name="<%= logs_inf[i] %>"
                                                 data-toggle="modal"
                                                 data-target="#postprocessModal"
                                                 title="Run the project's pre-processing pipeline over this run's output images"
+                                                style="border-radius: .25rem;"
                                             >
                                                 Post-process
                                             </button>
