@@ -352,63 +352,154 @@ async function deleteCustomScript(req, res) {
     }
 }
 
-async function applyPreprocessingPipeline(req, res) {
-    const { admin, projectName } = req.params;
+/**
+ * Enabled pipeline steps in run order, shaped for run_pipeline.py's manifest.
+ * Returns { steps } or { error } (a 400-worthy message).
+ */
+async function loadEnabledSteps(projectPath) {
+    const stepsResult = await queries.project.getPipeline(projectPath);
+    const scriptsResult = await queries.project.getCustomScripts(projectPath);
+    const scriptsById = new Map(
+        (scriptsResult.rows || scriptsResult || []).map((row) => [row.ScriptId, row]),
+    );
 
-    if (!isOwner(req, admin)) {
-        return res.status(403).json({ success: false, error: "Not authorized for this project" });
-    }
-
-    const projectPath = getProjectPath(admin, projectName);
-    if (!fs.existsSync(projectPath)) {
-        return res.status(404).json({ success: false, error: "Project not found" });
-    }
-
-    try {
-        const stepsResult = await queries.project.getPipeline(projectPath);
-        const scriptsResult = await queries.project.getCustomScripts(projectPath);
-        const scriptsById = new Map(
-            (scriptsResult.rows || scriptsResult || []).map((row) => [row.ScriptId, row]),
-        );
-
-        const enabledSteps = (stepsResult.rows || stepsResult || [])
-            .filter((row) => !!row.Enabled)
-            .sort((a, b) => a.StepOrder - b.StepOrder)
-            .map((row) => {
-                const step = {
-                    type: row.StepType,
-                    order: row.StepOrder,
-                    params: JSON.parse(row.Params || "{}"),
-                };
-                if (row.StepType === "custom") {
-                    const script = scriptsById.get(row.ScriptId);
-                    step.scriptPath = script
-                        ? path.join(projectPath, "preprocessing", "scripts", script.FileName)
-                        : null;
-                    if (script && script.PythonPath) {
-                        step.pythonPath = script.PythonPath;
-                        step.scriptName = script.Name;
-                    }
-                }
-                return step;
-            });
-
-        // The configured interpreter may have been removed since it was saved; fail the
-        // request up front rather than inside the background job.
-        for (const step of enabledSteps) {
-            if (step.pythonPath) {
-                const check = validatePythonPath(step.pythonPath);
-                if (check.error) {
-                    return res.status(400).json({
-                        success: false,
-                        error: `Custom script "${step.scriptName}": ${check.error}`,
-                    });
+    const steps = (stepsResult.rows || stepsResult || [])
+        .filter((row) => !!row.Enabled)
+        .sort((a, b) => a.StepOrder - b.StepOrder)
+        .map((row) => {
+            const step = {
+                type: row.StepType,
+                order: row.StepOrder,
+                params: JSON.parse(row.Params || "{}"),
+            };
+            if (row.StepType === "custom") {
+                const script = scriptsById.get(row.ScriptId);
+                step.scriptPath = script
+                    ? path.join(projectPath, "preprocessing", "scripts", script.FileName)
+                    : null;
+                if (script && script.PythonPath) {
+                    step.pythonPath = script.PythonPath;
+                    step.scriptName = script.Name;
                 }
             }
-        }
+            return step;
+        });
 
-        if (enabledSteps.length === 0) {
-            return res.status(400).json({ success: false, error: "Pipeline has no enabled steps to apply" });
+    // The configured interpreter may have been removed since it was saved; fail the
+    // request up front rather than inside the background job.
+    for (const step of steps) {
+        if (step.pythonPath) {
+            const check = validatePythonPath(step.pythonPath);
+            if (check.error) {
+                return { error: `Custom script "${step.scriptName}": ${check.error}` };
+            }
+        }
+    }
+
+    if (steps.length === 0) {
+        return { error: "Pipeline has no enabled steps to apply" };
+    }
+
+    return { steps };
+}
+
+function newJobId() {
+    return `${Date.now()}`;
+}
+
+function ensureJobsDir(projectPath) {
+    const jobsDir = path.join(projectPath, "preprocessing", "jobs");
+    if (!fs.existsSync(jobsDir)) {
+        fs.mkdirSync(jobsDir, { recursive: true });
+    }
+    return jobsDir;
+}
+
+/**
+ * Runs run_pipeline.py over `imagesPath` as a tracked background job. Shared by
+ * pre-processing (/apply, project images) and post-processing (an inference run's
+ * output images): one runner, one status file format, one progress endpoint.
+ */
+function startPipelineJob({ projectPath, jobId, steps, imagesPath, outputPath, label }) {
+    const jobsDir = ensureJobsDir(projectPath);
+    const manifestPath = path.join(jobsDir, `${jobId}-manifest.json`);
+    const logPath = path.join(jobsDir, `${jobId}.log`);
+    const statusPath = jobStatusPath(projectPath, jobId);
+    fs.writeFileSync(manifestPath, JSON.stringify({ steps }, null, 2));
+
+    const pythonPath = config.default_python_path || "python3";
+    const wrapperPath = path.join(currentPath, "controllers", "preprocessing", "run_pipeline.py");
+
+    let totalImages = 0;
+    try {
+        totalImages = batches.listImageFiles(imagesPath).length;
+    } catch (err) {
+        totalImages = 0;
+    }
+
+    // Record the job as running before the interpreter is even spawned so the UI
+    // always has something to poll, even if the process dies immediately.
+    const startedAt = new Date().toISOString();
+    writeJobStatus(statusPath, {
+        state: "running",
+        total: totalImages,
+        processed: 0,
+        skipped: 0,
+        startedAt,
+    });
+
+    // execFile (no shell) rather than exec(<interpolated string>): projectName/paths
+    // land in this argument list, and a shell would let a metacharacter in either
+    // break out of the command instead of being passed through as a literal arg.
+    execFile(
+        pythonPath,
+        [
+            wrapperPath,
+            "--images",
+            imagesPath,
+            "--manifest",
+            manifestPath,
+            "--output",
+            outputPath,
+            "--status",
+            statusPath,
+        ],
+        (err, stdout, stderr) => {
+            const summary = err
+                ? `FAILED: ${err.message}\n${stderr || ""}`
+                : `SUCCEEDED\n${stdout || ""}`;
+            fs.writeFile(logPath, summary, () => {});
+
+            // The wrapper reports progress itself; this callback is the authority on
+            // how the process ended, including when it never got as far as Python
+            // code (bad interpreter, missing OpenCV, ...).
+            const last = readJobStatus(statusPath) || {};
+            try {
+                writeJobStatus(statusPath, {
+                    ...last,
+                    startedAt,
+                    state: err ? "failed" : "completed",
+                    error: err ? tailOf(`${stderr || ""}` || err.message) : undefined,
+                    finishedAt: new Date().toISOString(),
+                });
+            } catch (writeErr) {
+                global.logger.error(writeErr);
+            }
+            if (err) {
+                global.logger.error(`${label} job ${jobId} failed:`, err);
+            }
+        },
+    );
+}
+
+async function applyPreprocessingPipeline(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    try {
+        const loaded = await loadEnabledSteps(projectPath);
+        if (loaded.error) {
+            return res.status(400).json({ success: false, error: loaded.error });
         }
 
         const nameResult = batches.normalizeBatchName(req.body && req.body.name);
@@ -416,92 +507,157 @@ async function applyPreprocessingPipeline(req, res) {
             return res.status(400).json({ success: false, error: nameResult.error });
         }
 
-        const jobId = `${Date.now()}`;
-        const jobsDir = path.join(projectPath, "preprocessing", "jobs");
-        if (!fs.existsSync(jobsDir)) {
-            fs.mkdirSync(jobsDir, { recursive: true });
-        }
-
+        const jobId = newJobId();
+        ensureJobsDir(projectPath);
         if (nameResult.value) {
             batches.writeBatchName(projectPath, jobId, nameResult.value);
         }
 
-        const manifestPath = path.join(jobsDir, `${jobId}-manifest.json`);
-        const logPath = path.join(jobsDir, `${jobId}.log`);
-        const statusPath = jobStatusPath(projectPath, jobId);
-        const outputPath = path.join(projectPath, "preprocessing", "output", jobId);
-        fs.writeFileSync(manifestPath, JSON.stringify({ steps: enabledSteps }, null, 2));
-
-        const pythonPath = config.default_python_path || "python3";
-        const wrapperPath = path.join(currentPath, "controllers", "preprocessing", "run_pipeline.py");
-        const imagesPath = path.join(projectPath, "images");
-
-        let totalImages = 0;
-        try {
-            totalImages = batches.listImageFiles(imagesPath).length;
-        } catch (err) {
-            totalImages = 0;
-        }
-
-        // Record the job as running before the interpreter is even spawned so the UI
-        // always has something to poll, even if the process dies immediately.
-        const startedAt = new Date().toISOString();
-        writeJobStatus(statusPath, {
-            state: "running",
-            total: totalImages,
-            processed: 0,
-            skipped: 0,
-            startedAt,
+        startPipelineJob({
+            projectPath,
+            jobId,
+            steps: loaded.steps,
+            imagesPath: path.join(projectPath, "images"),
+            outputPath: path.join(projectPath, "preprocessing", "output", jobId),
+            label: "Pre-processing",
         });
-
-        // execFile (no shell) rather than exec(<interpolated string>): projectName/paths
-        // land in this argument list, and a shell would let a metacharacter in either
-        // break out of the command instead of being passed through as a literal arg.
-        execFile(
-            pythonPath,
-            [
-                wrapperPath,
-                "--images",
-                imagesPath,
-                "--manifest",
-                manifestPath,
-                "--output",
-                outputPath,
-                "--status",
-                statusPath,
-            ],
-            (err, stdout, stderr) => {
-                const summary = err
-                    ? `FAILED: ${err.message}\n${stderr || ""}`
-                    : `SUCCEEDED\n${stdout || ""}`;
-                fs.writeFile(logPath, summary, () => {});
-
-                // The wrapper reports progress itself; this callback is the authority on
-                // how the process ended, including when it never got as far as Python
-                // code (bad interpreter, missing OpenCV, ...).
-                const last = readJobStatus(statusPath) || {};
-                try {
-                    writeJobStatus(statusPath, {
-                        ...last,
-                        startedAt,
-                        state: err ? "failed" : "completed",
-                        error: err ? tailOf(`${stderr || ""}` || err.message) : undefined,
-                        finishedAt: new Date().toISOString(),
-                    });
-                } catch (writeErr) {
-                    global.logger.error(writeErr);
-                }
-                if (err) {
-                    global.logger.error(`Pre-processing job ${jobId} failed:`, err);
-                }
-            },
-        );
 
         return res.status(200).json({ success: true, jobId });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error starting pre-processing job" });
     }
+}
+
+/**
+ * POST /api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/apply
+ *
+ * Post-processing: runs the project's saved pipeline over a finished inference run's
+ * output images. Output lands in inference/logs/<runId>/postprocessing/<jobId>/ so it
+ * is downloaded and deleted along with the run; progress is polled through the same
+ * /preprocessing/jobs/:jobId endpoint as pre-processing.
+ */
+async function applyPostprocessingToInferenceRun(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const run = batches.resolveInferenceRun(projectPath, req.params.runId);
+    if (run.error) {
+        return res.status(run.status).json({ success: false, error: run.error });
+    }
+    if (!run.finished) {
+        return res.status(409).json({ success: false, error: "Inference run has not finished successfully" });
+    }
+
+    try {
+        const imagesPath = batches.inferenceRunImagesDir(run.dir);
+        if (!imagesPath) {
+            return res.status(400).json({ success: false, error: "Inference run has no output images" });
+        }
+
+        const loaded = await loadEnabledSteps(projectPath);
+        if (loaded.error) {
+            return res.status(400).json({ success: false, error: loaded.error });
+        }
+
+        const nameResult = batches.normalizeBatchName(req.body && req.body.name);
+        if (nameResult.error) {
+            return res.status(400).json({ success: false, error: nameResult.error });
+        }
+
+        const jobId = newJobId();
+        ensureJobsDir(projectPath);
+        batches.writeJobMeta(projectPath, jobId, {
+            kind: "postprocessing",
+            runId: run.runId,
+            ...(nameResult.value ? { name: nameResult.value } : {}),
+        });
+
+        startPipelineJob({
+            projectPath,
+            jobId,
+            steps: loaded.steps,
+            imagesPath,
+            outputPath: batches.postprocessDir(run.dir, jobId),
+            label: "Post-processing",
+        });
+
+        return res.status(200).json({ success: true, jobId });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error starting post-processing job" });
+    }
+}
+
+/**
+ * GET /api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed
+ *
+ * Post-processing jobs started for an inference run (any state), newest first.
+ */
+async function listInferenceRunPostprocessing(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const run = batches.resolveInferenceRun(projectPath, req.params.runId);
+    if (run.error) {
+        return res.status(run.status).json({ success: false, error: run.error });
+    }
+
+    return res.status(200).json({ success: true, jobs: batches.listPostprocessJobs(projectPath, run) });
+}
+
+/**
+ * GET .../preprocessing/inference-runs/:runId/postprocessed/:jobId/images
+ */
+async function listPostprocessedImages(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const run = batches.resolveInferenceRun(projectPath, req.params.runId);
+    if (run.error) {
+        return res.status(run.status).json({ success: false, error: run.error });
+    }
+    const dir = batches.postprocessDir(run.dir, req.params.jobId);
+    if (!dir) {
+        return res.status(400).json({ success: false, error: "Invalid job id" });
+    }
+
+    let images;
+    try {
+        images = batches.listImageFiles(dir);
+    } catch (err) {
+        return res.status(404).json({ success: false, error: "Post-processing output not found" });
+    }
+    return res.status(200).json({ success: true, images });
+}
+
+/**
+ * GET .../preprocessing/inference-runs/:runId/postprocessed/:jobId/images/:name
+ */
+async function getPostprocessedImage(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const run = batches.resolveInferenceRun(projectPath, req.params.runId);
+    if (run.error) {
+        return res.status(run.status).json({ success: false, error: run.error });
+    }
+
+    const { jobId, name } = req.params;
+    const dir = batches.postprocessDir(run.dir, jobId);
+    if (
+        !dir ||
+        name !== path.basename(name) ||
+        !batches.IMAGE_EXTENSIONS.has(path.extname(name).toLowerCase())
+    ) {
+        return res.status(400).json({ success: false, error: "Invalid job or image name" });
+    }
+
+    const filePath = path.join(dir, name);
+    if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ success: false, error: "Image not found" });
+    }
+    return res.sendFile(filePath);
 }
 
 function tailOf(text) {
@@ -670,4 +826,8 @@ module.exports = {
     renamePreprocessingBatch,
     listPreprocessingBatchImages,
     getPreprocessingBatchImage,
+    applyPostprocessingToInferenceRun,
+    listInferenceRunPostprocessing,
+    listPostprocessedImages,
+    getPostprocessedImage,
 };

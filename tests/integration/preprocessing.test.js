@@ -40,6 +40,10 @@ const {
     renamePreprocessingBatch,
     listPreprocessingBatchImages,
     getPreprocessingBatchImage,
+    applyPostprocessingToInferenceRun,
+    listInferenceRunPostprocessing,
+    listPostprocessedImages,
+    getPostprocessedImage,
 } = require('../../routes/api/v2/preprocessing');
 const { sanitizeCode } = require('../../utils/sandboxedPythonRunner');
 
@@ -64,6 +68,10 @@ function buildTestApp() {
     app.put('/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId', renamePreprocessingBatch);
     app.get('/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId/images', listPreprocessingBatchImages);
     app.get('/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId/images/:name', getPreprocessingBatchImage);
+    app.post('/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/apply', applyPostprocessingToInferenceRun);
+    app.get('/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed', listInferenceRunPostprocessing);
+    app.get('/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed/:jobId/images', listPostprocessedImages);
+    app.get('/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed/:jobId/images/:name', getPostprocessedImage);
 
     return app;
 }
@@ -690,6 +698,173 @@ describe('Pre-processing Pipeline Routes', () => {
             expect(badId.statusCode).toBe(400);
             const other = await request(app).put(`${base}/batches/900`).set('Cookie', ['Username=someone-else']).send({ name: 'a' });
             expect(other.statusCode).toBe(403);
+        });
+    });
+    describe('post-processing an inference run', () => {
+        const runsBase = '/api/v2/projects/testuser/test-project/preprocessing/inference-runs';
+        const cookie = ['Username=testuser'];
+        const PNG = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+            'base64',
+        );
+        const resizeStep = {
+            success: true,
+            rows: [{ StepId: 's1', StepType: 'resize', ScriptId: null, Enabled: 1, StepOrder: 0, Params: '{"width":32}' }],
+        };
+        let logsDir;
+
+        function makeRun(runId, { done = true, imagesInSubdir = true, images = ['a.png', 'b.jpg'] } = {}) {
+            const runDir = path.join(logsDir, runId);
+            const imgDir = imagesInSubdir ? path.join(runDir, 'images') : runDir;
+            fs.mkdirSync(imgDir, { recursive: true });
+            fs.writeFileSync(path.join(runDir, `${runId}.log`), 'log');
+            if (done) fs.writeFileSync(path.join(runDir, 'done.log'), '');
+            for (const name of images) fs.writeFileSync(path.join(imgDir, name), PNG);
+            fs.writeFileSync(path.join(imgDir, 'detections.csv'), 'x');
+            return runDir;
+        }
+
+        // Mimics run_pipeline.py: writes outputs + final status, then exits cleanly.
+        function fakeRunner(cmd, args, cb) {
+            const arg = (flag) => args[args.indexOf(flag) + 1];
+            const names = fs.readdirSync(arg('--images')).filter((n) => /\.(png|jpe?g)$/i.test(n));
+            fs.mkdirSync(arg('--output'), { recursive: true });
+            for (const n of names) fs.copyFileSync(path.join(arg('--images'), n), path.join(arg('--output'), n));
+            fs.writeFileSync(arg('--status'), JSON.stringify({ state: 'completed', total: names.length, processed: names.length, skipped: 0 }));
+            cb(null, 'ok', '');
+        }
+
+        beforeAll(() => {
+            logsDir = path.join(projectPath, 'inference', 'logs');
+            fs.mkdirSync(logsDir, { recursive: true });
+            makeRun('run-done');
+            makeRun('run-legacy', { imagesInSubdir: false, images: ['c.png'] });
+            makeRun('run-busy', { done: false });
+            makeRun('run-empty', { images: [] });
+        });
+
+        it('reuses the pre-processing runner over the run\'s output images and tracks the job', async () => {
+            queries.project.getPipeline.mockResolvedValueOnce(resizeStep);
+            execFile.mockImplementationOnce(fakeRunner);
+
+            const res = await request(app)
+                .post(`${runsBase}/run-done/apply`)
+                .set('Cookie', cookie)
+                .send({ name: 'sharpened' });
+
+            expect(res.statusCode).toBe(200);
+            const { jobId } = res.body;
+            expect(jobId).toMatch(/^\d+$/);
+
+            const [cmd, args] = execFile.mock.calls[0];
+            expect(cmd).toBe('/usr/bin/python3');
+            expect(args[0]).toBe(path.join(tmpRoot, 'controllers', 'preprocessing', 'run_pipeline.py'));
+            const arg = (flag) => args[args.indexOf(flag) + 1];
+            expect(arg('--images')).toBe(path.join(logsDir, 'run-done', 'images'));
+            expect(arg('--output')).toBe(path.join(logsDir, 'run-done', 'postprocessing', jobId));
+            expect(JSON.parse(fs.readFileSync(arg('--manifest'), 'utf8')).steps).toEqual([
+                { type: 'resize', order: 0, params: { width: 32 } },
+            ]);
+
+            const status = await request(app)
+                .get(`/api/v2/projects/testuser/test-project/preprocessing/jobs/${jobId}`)
+                .set('Cookie', cookie);
+            expect(status.body).toMatchObject({ success: true, state: 'completed', processed: 2, total: 2 });
+
+            const list = await request(app).get(`${runsBase}/run-done/postprocessed`).set('Cookie', cookie);
+            expect(list.statusCode).toBe(200);
+            expect(list.body.jobs).toEqual([
+                expect.objectContaining({ jobId, name: 'sharpened', state: 'completed', processed: 2, steps: ['resize'] }),
+            ]);
+
+            const images = await request(app).get(`${runsBase}/run-done/postprocessed/${jobId}/images`).set('Cookie', cookie);
+            expect(images.body.images).toEqual(['a.png', 'b.jpg']);
+
+            const img = await request(app).get(`${runsBase}/run-done/postprocessed/${jobId}/images/a.png`).set('Cookie', cookie);
+            expect(img.statusCode).toBe(200);
+            expect(img.headers['content-type']).toMatch(/image\/png/);
+        });
+
+        it('does not show post-processing output as a training batch', async () => {
+            const res = await request(app).get('/api/v2/projects/testuser/test-project/preprocessing/batches').set('Cookie', cookie);
+            const ids = res.body.batches.map((b) => b.jobId);
+            const post = await request(app).get(`${runsBase}/run-done/postprocessed`).set('Cookie', cookie);
+            for (const job of post.body.jobs) expect(ids).not.toContain(job.jobId);
+        });
+
+        it('reads images from the run root for older runs without an images/ folder', async () => {
+            queries.project.getPipeline.mockResolvedValueOnce(resizeStep);
+            execFile.mockImplementationOnce(() => {});
+
+            const res = await request(app).post(`${runsBase}/run-legacy/apply`).set('Cookie', cookie);
+            expect(res.statusCode).toBe(200);
+            const args = execFile.mock.calls[0][1];
+            expect(args[args.indexOf('--images') + 1]).toBe(path.join(logsDir, 'run-legacy'));
+
+            const list = await request(app).get(`${runsBase}/run-legacy/postprocessed`).set('Cookie', cookie);
+            expect(list.body.jobs[0]).toMatchObject({ jobId: res.body.jobId, state: 'running', total: 1 });
+            // Jobs are scoped to their run.
+            const other = await request(app).get(`${runsBase}/run-done/postprocessed`).set('Cookie', cookie);
+            expect(other.body.jobs.map((j) => j.jobId)).not.toContain(res.body.jobId);
+        });
+
+        it('marks the job failed with stderr when the runner exits with an error', async () => {
+            queries.project.getPipeline.mockResolvedValueOnce(resizeStep);
+            execFile.mockImplementationOnce((cmd, args, cb) => cb(new Error('exit 1'), '', 'cv2.error: bad image'));
+
+            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie);
+            const status = await request(app)
+                .get(`/api/v2/projects/testuser/test-project/preprocessing/jobs/${res.body.jobId}`)
+                .set('Cookie', cookie);
+            expect(status.body.state).toBe('failed');
+            expect(status.body.error).toMatch(/bad image/);
+        });
+
+        it('refuses runs that have not finished, have no images, or do not exist', async () => {
+            queries.project.getPipeline.mockResolvedValue(resizeStep);
+
+            const busy = await request(app).post(`${runsBase}/run-busy/apply`).set('Cookie', cookie);
+            expect(busy.statusCode).toBe(409);
+            const empty = await request(app).post(`${runsBase}/run-empty/apply`).set('Cookie', cookie);
+            expect(empty.statusCode).toBe(400);
+            const missing = await request(app).post(`${runsBase}/nope/apply`).set('Cookie', cookie);
+            expect(missing.statusCode).toBe(404);
+            expect(execFile).not.toHaveBeenCalled();
+
+            queries.project.getPipeline.mockResolvedValue({ success: true, rows: [] });
+        });
+
+        it('refuses when the pipeline has no enabled steps', async () => {
+            queries.project.getPipeline.mockResolvedValueOnce({
+                success: true,
+                rows: [{ StepId: 's1', StepType: 'resize', ScriptId: null, Enabled: 0, StepOrder: 0, Params: '{}' }],
+            });
+            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie);
+            expect(res.statusCode).toBe(400);
+            expect(res.body.error).toMatch(/no enabled steps/);
+            expect(execFile).not.toHaveBeenCalled();
+        });
+
+        it('rejects non-owners, path traversal and non-image files', async () => {
+            const other = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', ['Username=someone-else']);
+            expect(other.statusCode).toBe(403);
+
+            const dotdot = await request(app).post(`${runsBase}/..%2F..%2Fpreprocessing/apply`).set('Cookie', cookie);
+            expect([400, 404]).toContain(dotdot.statusCode);
+            const dots = await request(app).get(`${runsBase}/../postprocessed`).set('Cookie', cookie);
+            expect([400, 404]).toContain(dots.statusCode);
+
+            const badJob = await request(app).get(`${runsBase}/run-done/postprocessed/abc/images`).set('Cookie', cookie);
+            expect(badJob.statusCode).toBe(400);
+            const nonImage = await request(app)
+                .get(`${runsBase}/run-done/postprocessed/123/images/run-done.log`)
+                .set('Cookie', cookie);
+            expect(nonImage.statusCode).toBe(400);
+            const escape = await request(app)
+                .get(`${runsBase}/run-done/postprocessed/123/images/..%2F..%2Fimages%2Fa.png`)
+                .set('Cookie', cookie);
+            expect([400, 404]).toContain(escape.statusCode);
+            expect(execFile).not.toHaveBeenCalled();
         });
     });
 });

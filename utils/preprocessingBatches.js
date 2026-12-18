@@ -93,6 +93,13 @@ function normalizeBatchName(raw) {
     return { value };
 }
 
+/** Merges `fields` into a job's meta file (name, and for post-processing jobs kind/runId). */
+function writeJobMeta(projectPath, jobId, fields) {
+    const file = metaPath(projectPath, jobId);
+    const meta = { ...(readJson(file) || {}), ...fields };
+    fs.writeFileSync(file, JSON.stringify(meta));
+}
+
 function writeBatchName(projectPath, jobId, name) {
     const file = metaPath(projectPath, jobId);
     const meta = readJson(file) || {};
@@ -201,7 +208,108 @@ function transformLabelRow(row, transform) {
     };
 }
 
+// Inference run folder names come from timestamps; anything outside this set (or a
+// bare "."/"..") is refused before it reaches path.join.
+const RUN_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const POSTPROCESS_DIR_NAME = "postprocessing";
+
+/**
+ * Resolves inference/logs/<runId> for a project.
+ * Returns { runId, dir, finished } or { status, error }.
+ * `finished` is true when the run wrote done.log (the inference page's DONE state).
+ */
+function resolveInferenceRun(projectPath, runId) {
+    if (typeof runId !== "string" || !RUN_ID_PATTERN.test(runId) || /^\.+$/.test(runId)) {
+        return { status: 400, error: "Invalid inference run id" };
+    }
+    const logsDir = path.join(projectPath, "inference", "logs");
+    const dir = path.join(logsDir, runId);
+    if (path.dirname(dir) !== logsDir) {
+        return { status: 400, error: "Invalid inference run id" };
+    }
+    let stat;
+    try {
+        stat = fs.statSync(dir);
+    } catch (err) {
+        return { status: 404, error: "Inference run not found" };
+    }
+    if (!stat.isDirectory()) {
+        return { status: 404, error: "Inference run not found" };
+    }
+    return { runId, dir, finished: fs.existsSync(path.join(dir, "done.log")) };
+}
+
+/**
+ * Directory holding a run's output images: newer runs keep them in images/, older
+ * ones in the run root (same two places routes/inference/getRunImages.js reads).
+ * Returns null when neither has any image.
+ */
+function inferenceRunImagesDir(runDir) {
+    for (const dir of [path.join(runDir, "images"), runDir]) {
+        try {
+            if (listImageFiles(dir).length > 0) return dir;
+        } catch (err) {
+            // missing folder - try the next one
+        }
+    }
+    return null;
+}
+
+function postprocessDir(runDir, jobId) {
+    if (!JOB_ID_PATTERN.test(String(jobId))) {
+        return null;
+    }
+    return path.join(runDir, POSTPROCESS_DIR_NAME, String(jobId));
+}
+
+/** Post-processing jobs started for one inference run, newest first, any state. */
+function listPostprocessJobs(projectPath, run) {
+    const jobsDir = path.join(projectPath, "preprocessing", "jobs");
+    let entries;
+    try {
+        entries = fs.readdirSync(jobsDir);
+    } catch (err) {
+        return [];
+    }
+
+    const jobs = [];
+    for (const entry of entries) {
+        const match = /^(\d+)-meta\.json$/.exec(entry);
+        if (!match) continue;
+        const meta = readJson(path.join(jobsDir, entry));
+        if (!meta || meta.kind !== "postprocessing" || meta.runId !== run.runId) continue;
+
+        const jobId = match[1];
+        const status = readJson(path.join(jobsDir, `${jobId}-status.json`)) || {};
+        const manifest = readJson(path.join(jobsDir, `${jobId}-manifest.json`)) || {};
+        const outputDir = postprocessDir(run.dir, jobId);
+        // A completed job whose output was removed (e.g. run re-created) is not listed.
+        if (status.state === "completed" && !fs.existsSync(outputDir)) continue;
+
+        jobs.push({
+            jobId,
+            name: meta.name || "",
+            state: status.state || "unknown",
+            total: status.total || 0,
+            processed: status.processed || 0,
+            skipped: status.skipped || 0,
+            error: status.error,
+            startedAt: status.startedAt || null,
+            finishedAt: status.finishedAt || null,
+            steps: (manifest.steps || []).map((step) => step.scriptName || step.type),
+        });
+    }
+
+    return jobs.sort((a, b) => Number(b.jobId) - Number(a.jobId));
+}
+
 module.exports = {
+    POSTPROCESS_DIR_NAME,
+    resolveInferenceRun,
+    inferenceRunImagesDir,
+    postprocessDir,
+    listPostprocessJobs,
+    writeJobMeta,
     IMAGE_EXTENSIONS,
     JOB_ID_PATTERN,
     TRANSFORMS_FILE,
