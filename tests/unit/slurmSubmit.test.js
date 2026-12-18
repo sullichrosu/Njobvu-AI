@@ -14,7 +14,12 @@ jest.mock('../../utils/slurmStaging', () => ({
 }));
 
 const slurmStaging = require('../../utils/slurmStaging');
-const { submitSbatchJob, getSlurmJobRuntimeStatus } = require('../../utils/slurmSubmit');
+const {
+    submitSbatchJob,
+    getSlurmJobRuntimeStatus,
+    getSlurmJobRuntimeDetails,
+    cancelSlurmJob,
+} = require('../../utils/slurmSubmit');
 
 describe('utils/slurmSubmit', () => {
     let runPath;
@@ -138,6 +143,17 @@ describe('utils/slurmSubmit', () => {
             expect(scriptContent).not.toContain('/home/fc/code/njobvu-ai');
         });
 
+        it('sanitizes whitespace and special characters in jobName', async () => {
+            execFile.mockImplementation((bin, args, cb) => cb(null, 'Submitted batch job 4242\n', ''));
+
+            await submitSbatchJob({
+                jobName: 'train my proj!@123', command: 'python3 train.py', runPath, logFile: `${runPath}/log`, errFile: `${runPath}/err`,
+            });
+
+            const scriptContent = fs.readFileSync(path.join(runPath, 'slurm_submit.sh'), 'utf8');
+            expect(scriptContent).toContain('#SBATCH --job-name=train_my_proj_123');
+        });
+
         it('propagates a staging pre-flight failure without calling sbatch', async () => {
             slurmStaging.beforeSubmit.mockRejectedValueOnce(new Error('Shared mount check failed'));
 
@@ -187,6 +203,60 @@ describe('utils/slurmSubmit', () => {
             const status = await getSlurmJobRuntimeStatus('123');
 
             expect(status).toBeNull();
+        });
+    });
+
+    describe('getSlurmJobRuntimeDetails', () => {
+        it('parses status and runtime from squeue %T|%M output', async () => {
+            execFile.mockImplementation((bin, args, cb) => cb(null, 'RUNNING|1:23:45\n'));
+
+            const details = await getSlurmJobRuntimeDetails('123');
+
+            expect(details).toEqual({ status: 'RUNNING', runtime: '1:23:45' });
+        });
+
+        it('falls back to sacct State|Elapsed when squeue has no record', async () => {
+            execFile
+                .mockImplementationOnce((bin, args, cb) => cb(new Error('not found'), ''))
+                .mockImplementationOnce((bin, args, cb) => cb(null, 'COMPLETED|00:12:34|\n'));
+
+            const details = await getSlurmJobRuntimeDetails('123');
+
+            expect(details).toEqual({ status: 'COMPLETED', runtime: '00:12:34' });
+        });
+    });
+
+    describe('cancelSlurmJob', () => {
+        it('rejects when Slurm is not configured', async () => {
+            global.configFile = { slurm_bin_path: '' };
+
+            await expect(cancelSlurmJob('123')).rejects.toThrow(/not configured/);
+            expect(execFile).not.toHaveBeenCalled();
+        });
+
+        it('rejects invalid job ids', async () => {
+            await expect(cancelSlurmJob('--help')).rejects.toThrow(/Invalid Slurm job id/);
+            await expect(cancelSlurmJob('123; rm -rf /')).rejects.toThrow(/Invalid Slurm job id/);
+            expect(execFile).not.toHaveBeenCalled();
+        });
+
+        it('invokes scancel with the job id', async () => {
+            execFile.mockImplementation((bin, args, cb) => cb(null, '', ''));
+
+            const result = await cancelSlurmJob('4242');
+
+            expect(result).toEqual({ slurmJobId: '4242' });
+            expect(execFile).toHaveBeenCalledWith(
+                path.join('/opt/slurm/bin', 'scancel'),
+                ['4242'],
+                expect.any(Function),
+            );
+        });
+
+        it('rejects with stderr when scancel fails', async () => {
+            execFile.mockImplementation((bin, args, cb) => cb(new Error('boom'), '', 'scancel: error: Invalid job id specified'));
+
+            await expect(cancelSlurmJob('999')).rejects.toThrow('scancel: error: Invalid job id specified');
         });
     });
 });

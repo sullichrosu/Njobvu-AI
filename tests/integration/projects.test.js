@@ -179,6 +179,26 @@ describe('Project Routes - Basic Tests', () => {
     expect(res.statusCode).toBe(200);
   });
 
+  it('should sanitize spaces and special characters in project_name on createP', async () => {
+    const queries = require('../../queries/queries');
+    const res = await request(app)
+      .post('/createP')
+      .send({
+        project_name: '  My Project! @2026  ',
+        input_classes: 'class1,class2',
+        frame_rate: '1',
+      })
+      .set('Cookie', ['Username=testuser']);
+
+    expect(res.statusCode).toBe(200);
+    expect(queries.managed.createProject).toHaveBeenCalledWith(
+      'My_Project_2026',
+      'none',
+      1,
+      'testuser',
+    );
+  });
+
   /* 
   * this tests if the deleteProject route responds to project deletion requests.
   * This test expects a status code 302 (redirect).

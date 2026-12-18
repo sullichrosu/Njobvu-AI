@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function getConfigPage(req, res) {
     // get URL variables
     var IDX = parseInt(req.query.IDX),
@@ -44,39 +46,7 @@ async function getConfigPage(req, res) {
         darknet_path_file = training_path + "/darknetPaths.txt",
         weights_path = training_path + "/weights";
 
-    if (!fs.existsSync(training_path)) {
-        fs.mkdirSync(training_path);
-        fs.mkdirSync(log_path);
-        fs.mkdirSync(python_path);
-        fs.mkdirSync(weights_path);
-        fs.writeFile(python_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-        fs.writeFile(darknet_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    }
-    if (!fs.existsSync(weights_path)) {
-        fs.mkdirSync(weights_path);
-    }
-    if (!fs.existsSync(darknet_path_file)) {
-        fs.writeFile(darknet_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    }
-    if (!fs.existsSync(python_path_file)) {
-        fs.writeFile(python_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    }
+    ensureTrainingDirs(project_path, fs);
 
     var cfdb = new sqlite3.Database(path, (err) => {
         if (err) {

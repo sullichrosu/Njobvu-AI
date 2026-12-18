@@ -11,6 +11,7 @@ const {
     cleanupJitTrainingImages,
 } = require("../../utils/jitTrainingImages");
 const { generateModelCard } = require("../../utils/runSummaryGenerator");
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
 const config = require("../../config.json");
 
 // Function to detect the best available device for YOLO training
@@ -419,8 +420,10 @@ async function yoloRun(req, res) {
         wrapperPath =
             publicPath + "controllers/training/train_data_from_project.py";
 
+    ensureTrainingDirs(projectPath);
+
     if (!fs.existsSync(runPath)) {
-        fs.mkdirSync(runPath);
+        fs.mkdirSync(runPath, { recursive: true });
     }
 
     fs.writeFile(`${runPath}/${log}`, "", (err) => {

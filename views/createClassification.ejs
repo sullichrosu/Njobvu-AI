@@ -57,22 +57,33 @@
     // Set initial state
     document.getElementById('import-type').dispatchEvent(new Event('change'));
 
+    function sanitizeProjectName(name) {
+        if (!name) return '';
+        return String(name)
+            .trim()
+            .replace(/^[^a-zA-Z0-9_-]+|[^a-zA-Z0-9_-]+$/g, '')
+            .replace(/[^a-zA-Z0-9_-]+/g, '_');
+    }
+
     document.getElementById('import-form').addEventListener('submit', function(e) {
         e.preventDefault();
 
         var PNames = "<%= PNames %>".split(',');
-        var projectName = document.getElementById('project-name').value;
+        var nameInput = document.getElementById('project-name');
+        var projectName = sanitizeProjectName(nameInput.value);
 
-        if(projectName.includes('/') || projectName.includes('@') || projectName.includes("\\") || projectName.includes('.') || projectName.includes("'") || projectName.includes(" ")) {
-			alert("Invalid Project Name!\\n Project Name Cannot Contain: /@.\\\\' or 'spaces'");
+        if (!projectName) {
+            alert("Invalid Project Name!\nProject name must contain letters, numbers, underscores, or hyphens.");
             return;
-		}
+        }
 		if(PNames.includes(projectName)) {
 			alert("That Project Name Already Exists!");
             return;
 		}
+        nameInput.value = projectName;
 
         var formData = new FormData(this);
+        formData.set('projectName', projectName);
         const importType = document.getElementById('import-type').value;
         if (importType === 'classification' || importType === 'inference-classification') {
             formData.append('dbName', projectName);

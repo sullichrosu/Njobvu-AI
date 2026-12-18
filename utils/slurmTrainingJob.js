@@ -4,6 +4,7 @@ const queries = require("../queries/queries");
 const config = require("./config");
 const formatRunOptionsHeader = require("./formatRunOptionsHeader");
 const { ensureTrainingImagesLocal } = require("./jitTrainingImages");
+const { ensureTrainingDirs } = require("./ensureProjectDirs");
 
 function buildCsv(rows, imagesPath) {
     let data = "filename,width,height,class,xmin,ymin,xmax,ymax\n";
@@ -71,12 +72,10 @@ async function prepareTrainingSubmission(req) {
         pythonScript = trainingPath + "/python/" + script,
         wrapperPath = publicPath + "controllers/training/train_data_from_project.py";
 
-    if (!fs.existsSync(logsPath)) {
-        fs.mkdirSync(logsPath, { recursive: true });
-    }
+    ensureTrainingDirs(projectPath);
 
     if (!fs.existsSync(runPath)) {
-        fs.mkdirSync(runPath);
+        fs.mkdirSync(runPath, { recursive: true });
     }
 
     const runOptionsHeader = formatRunOptionsHeader({

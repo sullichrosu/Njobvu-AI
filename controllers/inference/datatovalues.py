@@ -231,6 +231,96 @@ def copy_raw_image(original_src: str, dest_path: str):
             im.convert("RGB").save(dest_path, "JPEG")
 
 
+def write_detection_row(writer, img_file, idx, det):
+    writer.writerow([
+        img_file,
+        idx,
+        det['class'],
+        det['class_id'],
+        f"{det['confidence']:.4f}" if det['confidence'] is not None else 'N/A',
+        det['bbox'][0],
+        det['bbox'][1],
+        det['bbox'][2],
+        det['bbox'][3],
+        ",".join(det['x_pts']),
+        ",".join(det['y_pts'])
+    ])
+
+
+def write_inference_csvs(destination_dir, image_files, class_names, yolo_task):
+    csv_path = os.path.join(destination_dir, 'inference_stats.csv')
+    detailed_csv_path = os.path.join(destination_dir, 'inference_detections.csv')
+    is_classify = (yolo_task == 'classify')
+    all_csv_path = os.path.join(destination_dir, 'inference_detections_all.csv') if is_classify else None
+
+    det_header = ['Image Name', 'Detection #', 'Class', 'Class ID', 'Confidence', 'X Center', 'Y Center', 'Width', 'Height', 'X Points', 'Y Points']
+
+    with open(csv_path, 'w', newline='') as csvfile, \
+         open(detailed_csv_path, 'w', newline='') as detail_csvfile:
+        writer = csv.writer(csvfile)
+        writer.writerow(['Image Name', 'File Size (KB)', 'Detection Count', 'Avg Confidence', 'Max Confidence', 'Min Confidence'])
+
+        detail_writer = csv.writer(detail_csvfile)
+        detail_writer.writerow(det_header)
+
+        all_csvfile = open(all_csv_path, 'w', newline='') if is_classify else None
+        try:
+            all_writer = csv.writer(all_csvfile) if all_csvfile else None
+            if all_writer:
+                all_writer.writerow(det_header)
+
+            for img_file in image_files:
+                img_path = os.path.join(destination_dir, img_file)
+
+                if not os.path.exists(img_path):
+                    continue
+
+                file_size = os.path.getsize(img_path) / 1024  # KB
+
+                label_file = os.path.splitext(img_file)[0] + '.txt'
+                label_path = os.path.join(destination_dir, 'labels', label_file)
+
+                detections = parse_yolo_labels(label_path, class_names, yolo_task)
+                if is_classify and detections:
+                    detections = sorted(
+                        detections,
+                        key=lambda d: d['confidence'] if d['confidence'] is not None else -1.0,
+                        reverse=True,
+                    )
+
+                detection_count = len(detections)
+
+                confidences = [d['confidence'] for d in detections if d['confidence'] is not None]
+
+                avg_conf = sum(confidences) / len(confidences) if confidences else 0
+                max_conf = max(confidences) if confidences else 0
+                min_conf = min(confidences) if confidences else 0
+
+                writer.writerow([
+                    img_file,
+                    f'{file_size:.2f}',
+                    detection_count,
+                    f'{avg_conf:.4f}' if avg_conf > 0 else 'N/A',
+                    f'{max_conf:.4f}' if max_conf > 0 else 'N/A',
+                    f'{min_conf:.4f}' if min_conf > 0 else 'N/A'
+                ])
+
+                if is_classify:
+                    if all_writer:
+                        for idx, det in enumerate(detections, 1):
+                            write_detection_row(all_writer, img_file, idx, det)
+                    for idx, det in enumerate(detections[:1], 1):
+                        write_detection_row(detail_writer, img_file, idx, det)
+                else:
+                    for idx, det in enumerate(detections, 1):
+                        write_detection_row(detail_writer, img_file, idx, det)
+        finally:
+            if all_csvfile:
+                all_csvfile.close()
+
+    return csv_path, detailed_csv_path, all_csv_path
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Run YOLO predictions with Ultralytics"
@@ -340,60 +430,9 @@ if __name__ == "__main__":
 
     image_files = [f for f in files if f.lower().endswith(('.jpg', '.jpeg', '.png', '.bmp'))]
 
-    csv_path = os.path.join(destination_dir, 'inference_stats.csv')
-    detailed_csv_path = os.path.join(destination_dir, 'inference_detections.csv')
-
-    with open(csv_path, 'w', newline='') as csvfile:
-        writer = csv.writer(csvfile)
-        writer.writerow(['Image Name', 'File Size (KB)', 'Detection Count', 'Avg Confidence', 'Max Confidence', 'Min Confidence'])
-
-        with open(detailed_csv_path, 'w', newline='') as detail_csvfile:
-            detail_writer = csv.writer(detail_csvfile)
-            detail_writer.writerow(['Image Name', 'Detection #', 'Class', 'Class ID', 'Confidence', 'X Center', 'Y Center', 'Width', 'Height', 'X Points', 'Y Points'])
-
-            for img_file in image_files:
-                img_path = os.path.join(destination_dir, img_file)
-
-                if not os.path.exists(img_path):
-                    continue
-
-                file_size = os.path.getsize(img_path) / 1024 # KB
-
-                label_file = os.path.splitext(img_file)[0] + '.txt'
-                label_path = os.path.join(destination_dir, 'labels', label_file)
-
-                detections = parse_yolo_labels(label_path, class_names, yolo_task)
-                detection_count = len(detections)
-
-                confidences = [d['confidence'] for d in detections if d['confidence'] is not None]
-
-                avg_conf = sum(confidences) / len(confidences) if confidences else 0
-                max_conf = max(confidences) if confidences else 0
-                min_conf = min(confidences) if confidences else 0
-
-                writer.writerow([
-                    img_file,
-                    f'{file_size:.2f}',
-                    detection_count,
-                    f'{avg_conf:.4f}' if avg_conf > 0 else 'N/A',
-                    f'{max_conf:.4f}' if max_conf > 0 else 'N/A',
-                    f'{min_conf:.4f}' if min_conf > 0 else 'N/A'
-                ])
-
-                for idx, det in enumerate(detections, 1):
-                    detail_writer.writerow([
-                        img_file,
-                        idx,
-                        det['class'],
-                        det['class_id'],
-                        f"{det['confidence']:.4f}" if det['confidence'] else 'N/A',
-                        det['bbox'][0],
-                        det['bbox'][1],
-                        det['bbox'][2],
-                        det['bbox'][3],
-                        ",".join(det['x_pts']),
-                        ",".join(det['y_pts'])
-                    ])
+    csv_path, detailed_csv_path, all_csv_path = write_inference_csvs(
+        destination_dir, image_files, class_names, yolo_task
+    )
 
     zip_path = os.path.join(destination_dir, 'inference_images.zip')
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
@@ -405,10 +444,14 @@ if __name__ == "__main__":
 
         zipf.write(csv_path, arcname="inference_stats.csv")
         zipf.write(detailed_csv_path, arcname="inference_detections.csv")
+        if all_csv_path and os.path.isfile(all_csv_path):
+            zipf.write(all_csv_path, arcname="inference_detections_all.csv")
 
     print(f"Created zip archive: {zip_path}")
     print(f"Created statistics CSV: {csv_path}")
     print(f"Created detailed detections CSV: {detailed_csv_path}")
+    if all_csv_path:
+        print(f"Created all classification detections CSV: {all_csv_path}")
 
     print("Cleaning up...")
     moved_count = 0

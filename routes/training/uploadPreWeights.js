@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function uploadPreWeights(req, res) {
     var PName = req.body.PName,
         Admin = req.body.Admin,
@@ -29,17 +31,8 @@ async function uploadPreWeights(req, res) {
                 "ERROR: Wrong filetype. Must be type .137 or weights or .pt or .h5",
         });
     } else {
-        // move python file and check of python path exists
+        ensureTrainingDirs(projectPath);
         await weightsFile.mv(weightsFilePath);
-
-        // create trainging path if does not exist
-        if (!fs.existsSync(trainingPath)) {
-            fs.mkdir(trainingPath, (error) => {
-                if (error) {
-                    global.logger.debug(errror);
-                }
-            });
-        }
 
         res.send({ Success: "Your weight file has been uploaded and saved" });
     }

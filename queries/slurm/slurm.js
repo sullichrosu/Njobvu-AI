@@ -9,10 +9,11 @@ module.exports = {
             runPath,
             submittedAt,
             partition,
+            jobName,
         ) {
             const query =
-                "INSERT INTO SlurmJobs (SlurmJobId, Username, PName, Admin, JobType, RunPath, Status, SubmittedAt, Partition) " +
-                "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)";
+                "INSERT INTO SlurmJobs (SlurmJobId, Username, PName, Admin, JobType, RunPath, Status, SubmittedAt, Partition, JobName) " +
+                "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)";
 
             return await global.managedDbClient.run(query, [
                 slurmJobId,
@@ -23,6 +24,7 @@ module.exports = {
                 runPath,
                 submittedAt,
                 partition || null,
+                jobName || null,
             ]);
         },
         updateSlurmJobStatus: async function (slurmJobId, status, updatedAt) {
@@ -32,6 +34,17 @@ module.exports = {
             return await global.managedDbClient.run(query, [
                 status,
                 updatedAt,
+                slurmJobId,
+            ]);
+        },
+        updateSlurmJobRuntime: async function (slurmJobId, { runtime, startedAt, updatedAt } = {}) {
+            const query =
+                "UPDATE SlurmJobs SET Runtime = COALESCE(?, Runtime), StartedAt = COALESCE(?, StartedAt), UpdatedAt = COALESCE(?, UpdatedAt) WHERE SlurmJobId = ?";
+
+            return await global.managedDbClient.run(query, [
+                runtime || null,
+                startedAt || null,
+                updatedAt || null,
                 slurmJobId,
             ]);
         },

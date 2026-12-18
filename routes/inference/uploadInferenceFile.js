@@ -1,6 +1,7 @@
 const path = require("path");
 const fs = require("fs");
 const unzipFile = require("../../utils/unzipFile");
+const { sanitizeFileName } = require("../../utils/sanitizeName");
 
 async function uploadInferenceFile(req, res) {
     var PName = req.body.PName,
@@ -12,15 +13,17 @@ async function uploadInferenceFile(req, res) {
         return res.status(400).send({ Success: "ERROR: No file uploaded" });
     }
 
+    const cleanFileName = sanitizeFileName(inferenceFile.name);
+
     var publicPath = currentPath,
         mainPath = publicPath + "public/projects/",
         projectPath = mainPath + Admin + "-" + PName,
         inferencePath = projectPath + "/inference/",
         inferenceUploadPath = inferencePath + "/uploads/",
-        inferenceFilePath = inferenceUploadPath + inferenceFile.name;
+        inferenceFilePath = inferenceUploadPath + cleanFileName;
 
     const validFileNames = ["png", "tif", "jpg", "jpeg", "gif", "mp4", "mov", "zip", "7z"];
-    const ext = (inferenceFile.name.split(".").pop() || "").toLowerCase();
+    const ext = (cleanFileName.split(".").pop() || "").toLowerCase();
 
     if (!validFileNames.includes(ext)) {
         res.send({
@@ -54,7 +57,7 @@ async function uploadInferenceFile(req, res) {
 
         let extractedPath = null;
         if (ext === "zip" || ext === "7z") {
-            const folderName = path.parse(inferenceFile.name).name;
+            const folderName = path.parse(cleanFileName).name;
             const outputDir = path.join(inferenceUploadPath, folderName);
             try {
                 await unzipFile(inferenceFilePath, outputDir);

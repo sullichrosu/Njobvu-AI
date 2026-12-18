@@ -7,6 +7,7 @@ const {
     cleanupJitTrainingImages,
 } = require("../../utils/jitTrainingImages");
 const { generateModelCard } = require("../../utils/runSummaryGenerator");
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
 
 async function run(req, res) {
     const { exec } = require("child_process");
@@ -49,8 +50,10 @@ async function run(req, res) {
             publicPath + "controllers/training/train_data_from_project.py",
         projectDb = `${projectPath}/${PName}.db`;
 
+    ensureTrainingDirs(projectPath);
+
     if (!fs.existsSync(runPath)) {
-        fs.mkdirSync(runPath);
+        fs.mkdirSync(runPath, { recursive: true });
     }
 
     const runOptionsHeader = formatRunOptionsHeader({

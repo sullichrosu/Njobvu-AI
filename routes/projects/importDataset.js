@@ -5,6 +5,7 @@ const unzip = require('../../utils/unzipFile');
 const queries = require('../../queries/queries');
 const { Client } = require('../../queries/client');
 const config = require('../../utils/config');
+const { sanitizeProjectName, sanitizeFileName } = require('../../utils/sanitizeName');
 const pythonPath = config.default_python_path;
 
 const importDataset = async (req, res) => {
@@ -14,8 +15,11 @@ const importDataset = async (req, res) => {
         }
 
         const importType = req.body['import-type'];
-        const projectName = req.body.projectName;
-        const dbName = req.body.dbName || projectName;
+        const projectName = sanitizeProjectName(req.body.projectName);
+        if (!projectName) {
+            return res.status(400).json({ success: false, message: 'Project name is required.' });
+        }
+        const dbName = sanitizeProjectName(req.body.dbName || projectName) || projectName;
         const classificationDir = req.body.classificationDir;
         const username = req.cookies.Username;
 
@@ -24,7 +28,7 @@ const importDataset = async (req, res) => {
         if (!fs.existsSync(uploadPath)) {
             fs.mkdirSync(uploadPath, { recursive: true });
         }
-        const datasetPath = path.join(uploadPath, Date.now() + '-' + datasetFile.name);
+        const datasetPath = path.join(uploadPath, Date.now() + '-' + sanitizeFileName(datasetFile.name));
         await datasetFile.mv(datasetPath);
 
         const unzippedPath = path.join(path.dirname(datasetPath), path.basename(datasetPath, '.zip'));
@@ -74,7 +78,7 @@ const importDataset = async (req, res) => {
         } else if (importType === 'yolo' || importType === 'kwcoco') {
             if (req.files && req.files.weights) {
                 const weightsFile = req.files.weights;
-                const weightsPath = path.join(uploadPath, Date.now() + '-' + weightsFile.name);
+                const weightsPath = path.join(uploadPath, Date.now() + '-' + sanitizeFileName(weightsFile.name));
                 await weightsFile.mv(weightsPath);
                 args.push('-w', weightsPath);
             }
@@ -86,7 +90,7 @@ const importDataset = async (req, res) => {
             }
 
             const weightsFile = req.files.weights;
-            const weightsPath = path.join(uploadPath, Date.now() + '-' + weightsFile.name);
+            const weightsPath = path.join(uploadPath, Date.now() + '-' + sanitizeFileName(weightsFile.name));
             await weightsFile.mv(weightsPath);
             args.push('-w', weightsPath);
 

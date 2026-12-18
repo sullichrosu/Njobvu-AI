@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const queries = require("../../queries/queries");
 const { Client } = require("../../queries/client");
+const { sanitizeProjectName } = require("../../utils/sanitizeName");
 
 async function updateProject(req, res) {
     const { PName, IDX, project_name, Admin } = req.body;
@@ -11,7 +12,7 @@ async function updateProject(req, res) {
         return res.status(400).send("Missing required fields");
     }
 
-    const newName = project_name.trim();
+    const newName = sanitizeProjectName(project_name);
 
     if (!newName) {
         return res.status(400).send("Project name cannot be empty");

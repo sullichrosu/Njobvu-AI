@@ -1,4 +1,5 @@
 const queries = require("../../queries/queries");
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
 
 async function getYoloXSettingsPage(req, res) {
     const readdir = util.promisify(fs.readdir);
@@ -45,30 +46,7 @@ async function getYoloXSettingsPage(req, res) {
         python_path_file = training_path + "/Paths.txt",
         yolovx_path_file = training_path + "/yolovxPaths.txt";
 
-    if (!fs.existsSync(training_path)) {
-        fs.mkdirSync(training_path);
-        fs.mkdirSync(log_path);
-        fs.mkdirSync(python_path);
-        fs.mkdirSync(weights_path);
-        fs.writeFile(python_path_file, "", function(err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-        fs.writeFile(yolovx_path_file, "", function(err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    } else if (!fs.existsSync(weights_path)) {
-        fs.mkdirSync(weights_path);
-    } else if (!fs.existsSync(yolovx_path_file)) {
-        fs.writeFile(yolovx_path_file, "", function(err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    }
+    ensureTrainingDirs(project_path, fs);
 
     // connect to project database
     var tdb = new sqlite3.Database(path, (err) => {

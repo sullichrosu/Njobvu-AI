@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function darknet(req, res) {
     var PName = req.body.PName,
         Admin = req.body.Admin,
@@ -13,6 +15,7 @@ async function darknet(req, res) {
         darknetPathFile = trainingPath + "/darknetPaths.txt";
 
     if (fs.existsSync(darknetPath)) {
+        ensureTrainingDirs(projectPath);
         fs.writeFileSync(darknetPathFile, darknetPath + "\n", { flag: "a" });
 
         res.send({ Success: "Darknet Path Saved" });

@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function python(req, res) {
     var PName = req.body.PName,
         Admin = req.body.Admin,
@@ -13,6 +15,7 @@ async function python(req, res) {
         pythonPathFile = trainingPath + "/Paths.txt";
 
     if (fs.existsSync(pythonPath)) {
+        ensureTrainingDirs(projectPath);
         fs.writeFile(
             pythonPathFile,
             pythonPath + "\n",

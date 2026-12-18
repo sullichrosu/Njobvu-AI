@@ -266,30 +266,36 @@
         document.getElementById(flow + 'Form').classList.add('active');
     }
 
+    function sanitizeProjectName(name) {
+        if (!name) return "";
+        return String(name)
+            .trim()
+            .replace(/^[^a-zA-Z0-9_-]+|[^a-zA-Z0-9_-]+$/g, "")
+            .replace(/[^a-zA-Z0-9_-]+/g, "_");
+    }
+
     function validateProjectName(name) {
-        if (!name) return false;
-
-        const invalidChars = ['/', '@', '\\', '.', "'", ' '];
-        for (let char of invalidChars) {
-            if (name.includes(char)) {
-                alert("Invalid Project Name!\nProject name cannot contain spaces or characters like: / @ \\ . '");
-                return false;
-            }
+        const sanitized = sanitizeProjectName(name);
+        if (!sanitized) {
+            alert("Invalid Project Name!\nProject name must contain letters, numbers, underscores, or hyphens.");
+            return null;
         }
 
-        if (PNames.includes(name)) {
+        if (PNames.includes(sanitized)) {
             alert("A project with that name already exists!");
-            return false;
+            return null;
         }
 
-        return true;
+        return sanitized;
     }
 
     async function submitS3Form() {
-        const projectName = document.getElementById('s3_project_name').value;
-        if (!validateProjectName(projectName)) {
+        const rawProjectName = document.getElementById('s3_project_name').value;
+        const projectName = validateProjectName(rawProjectName);
+        if (!projectName) {
             return;
         }
+        document.getElementById('s3_project_name').value = projectName;
 
         const inputClasses = document.getElementById('s3_input_classes').value;
         const bucketName = document.getElementById('s3_bucket_name').value;
@@ -380,12 +386,15 @@
             if (formId === 'bootstrapForm') nameFieldId = 'bootstrap_project_name';
             if (formId === 'ifcbForm') nameFieldId = 'ifcb_project_name';
 
-            const projectName = document.getElementById(nameFieldId).value;
-            if (!validateProjectName(projectName)) {
+            const nameInput = document.getElementById(nameFieldId);
+            const projectName = validateProjectName(nameInput.value);
+            if (!projectName) {
                 return;
             }
+            nameInput.value = projectName;
 
             const formData = new FormData(this);
+            formData.set('project_name', projectName);
             const xhr = new XMLHttpRequest();
             const progress = document.getElementById('progress');
             const submitBtn = this.querySelector('input[type="submit"], button[type="submit"]');

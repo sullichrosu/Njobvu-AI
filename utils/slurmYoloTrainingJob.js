@@ -4,6 +4,7 @@ const queries = require("../queries/queries");
 const config = require("./config");
 const formatRunOptionsHeader = require("./formatRunOptionsHeader");
 const { ensureTrainingImagesLocal } = require("./jitTrainingImages");
+const { ensureTrainingDirs } = require("./ensureProjectDirs");
 
 // --- Label geometry helpers, mirrored from routes/training/yoloRun.js so the
 // Slurm-submitted dataset matches byte-for-byte what the local `exec` path
@@ -553,12 +554,10 @@ async function prepareYoloTrainingSubmission(req) {
         weightPath = `${trainingPath}/weights/${weightName}`,
         yoloScript = `${publicPath}controllers/training/datatovalues.py`;
 
-    if (!fs.existsSync(logsPath)) {
-        fs.mkdirSync(logsPath, { recursive: true });
-    }
+    ensureTrainingDirs(projectPath);
 
     if (!fs.existsSync(runPath)) {
-        fs.mkdirSync(runPath);
+        fs.mkdirSync(runPath, { recursive: true });
     }
 
     fs.writeFileSync(`${runPath}/${log}`, "");

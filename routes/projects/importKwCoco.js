@@ -5,6 +5,7 @@ const unzip = require('../../utils/unzipFile');
 const queries = require('../../queries/queries');
 const { Client } = require('../../queries/client');
 const config = require('../../utils/config');
+const { sanitizeProjectName, sanitizeFileName } = require('../../utils/sanitizeName');
 const pythonPath = config.default_python_path || 'python3';
 
 const importKwCoco = async (req, res) => {
@@ -13,7 +14,7 @@ const importKwCoco = async (req, res) => {
             return res.status(400).json({ success: false, message: 'KW Coco archive file is required.' });
         }
 
-        const projectName = req.body.project_name || req.body.projectName;
+        const projectName = sanitizeProjectName(req.body.project_name || req.body.projectName);
         if (!projectName) {
             return res.status(400).json({ success: false, message: 'Project name is required.' });
         }
@@ -27,7 +28,7 @@ const importKwCoco = async (req, res) => {
             fs.mkdirSync(uploadPath, { recursive: true });
         }
 
-        const archivePath = path.join(uploadPath, Date.now() + '-' + archiveFile.name);
+        const archivePath = path.join(uploadPath, Date.now() + '-' + sanitizeFileName(archiveFile.name));
         await archiveFile.mv(archivePath);
 
         const unzippedPath = path.join(path.dirname(archivePath), path.basename(archivePath, '.zip'));
@@ -69,7 +70,7 @@ const importKwCoco = async (req, res) => {
         let modelPathVal = '';
         if (req.files.viame_model) {
             const modelFile = req.files.viame_model;
-            const tempModelPath = path.join(uploadPath, Date.now() + '-' + modelFile.name);
+            const tempModelPath = path.join(uploadPath, Date.now() + '-' + sanitizeFileName(modelFile.name));
             await modelFile.mv(tempModelPath);
             modelPathVal = tempModelPath;
         }

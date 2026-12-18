@@ -2,13 +2,87 @@ const fs = require("fs");
 const path = require("path");
 const queries = require("../../../queries/queries");
 const { hasSlurmAccess, isSlurmConfigured, getSlurmPartitions, getPartitionsForUser } = require("../../../utils/slurmAccess");
-const { submitSbatchJob, getSlurmJobRuntimeStatus } = require("../../../utils/slurmSubmit");
+const {
+    submitSbatchJob,
+    getSlurmJobRuntimeStatus,
+    getSlurmJobRuntimeDetails,
+    cancelSlurmJob,
+} = require("../../../utils/slurmSubmit");
 const slurmStaging = require("../../../utils/slurmStaging");
 const { prepareTrainingSubmission } = require("../../../utils/slurmTrainingJob");
 const { prepareYoloTrainingSubmission } = require("../../../utils/slurmYoloTrainingJob");
 const { prepareInferenceSubmission } = require("../../../utils/slurmInferenceJob");
 
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"]);
+
+function formatElapsedMs(ms) {
+    if (!Number.isFinite(ms) || ms < 0) {
+        return null;
+    }
+
+    const totalSeconds = Math.floor(ms / 1000);
+    const days = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+
+    const pad = (n) => String(n).padStart(2, "0");
+
+    if (days > 0) {
+        return `${days}-${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+    }
+    if (hours > 0) {
+        return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+    }
+    return `${minutes}:${pad(seconds)}`;
+}
+
+function getLogTimestamp(runPath) {
+    if (!runPath || typeof runPath !== "string") {
+        return null;
+    }
+    const base = path.posix.basename(runPath.replace(/\\/g, "/").replace(/\/+$/, ""));
+    return base || null;
+}
+
+function computeFallbackRuntime(job) {
+    if (job.Runtime) {
+        return job.Runtime;
+    }
+    if (job.Status === "PENDING" || job.Status === "CONFIGURING") {
+        return "0:00";
+    }
+    const startRaw = job.StartedAt || job.SubmittedAt;
+    const startMs = startRaw ? Date.parse(startRaw) : NaN;
+    if (!Number.isFinite(startMs)) {
+        return null;
+    }
+    if (TERMINAL_STATUSES.has(job.Status)) {
+        const endMs = job.UpdatedAt ? Date.parse(job.UpdatedAt) : NaN;
+        if (!Number.isFinite(endMs)) {
+            return null;
+        }
+        return formatElapsedMs(Math.max(0, endMs - startMs));
+    }
+    return formatElapsedMs(Math.max(0, Date.now() - startMs));
+}
+
+function enrichSlurmJob(job) {
+    if (!job) {
+        return job;
+    }
+    const logTimestamp = job.LogTimestamp || getLogTimestamp(job.RunPath);
+    const fallbackName = logTimestamp
+        ? `${job.JobType || "job"}_${job.PName || ""}_${logTimestamp}`
+        : job.SlurmJobId;
+
+    return {
+        ...job,
+        JobName: job.JobName || fallbackName,
+        LogTimestamp: logTimestamp,
+        Runtime: computeFallbackRuntime(job),
+    };
+}
 
 // GET /api/v2/slurm/access - lets the front end decide whether to offer an
 // "HPC" launch option at all, and why not when it can't. `partitions` drives
@@ -82,8 +156,9 @@ async function listSlurmJobs(req, res) {
 
     try {
         const result = await queries.managed.listSlurmJobsForUser(username);
+        const jobs = ((result && result.rows) || []).map(enrichSlurmJob);
 
-        return res.status(200).json({ success: true, jobs: (result && result.rows) || [] });
+        return res.status(200).json({ success: true, jobs });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error listing Slurm jobs" });
@@ -112,12 +187,35 @@ async function getSlurmJobStatus(req, res) {
         // sbatch has queued it, so a status read is also the point where we
         // reconcile it against squeue/sacct.
         if (isSlurmConfigured() && !TERMINAL_STATUSES.has(job.Status)) {
-            const runtimeStatus = await getSlurmJobRuntimeStatus(slurmJobId);
+            const runtimeDetails = typeof getSlurmJobRuntimeDetails === "function"
+                ? await getSlurmJobRuntimeDetails(slurmJobId)
+                : null;
+            const runtimeStatus = runtimeDetails
+                ? runtimeDetails.status
+                : (typeof getSlurmJobRuntimeStatus === "function"
+                    ? await getSlurmJobRuntimeStatus(slurmJobId)
+                    : null);
+            const runtimeElapsed = runtimeDetails ? runtimeDetails.runtime : null;
+            const nowIso = new Date().toISOString();
+            const startedAt = !job.StartedAt && runtimeStatus === "RUNNING" ? nowIso : null;
 
             if (runtimeStatus && runtimeStatus !== job.Status) {
-                const updatedAt = new Date().toISOString();
-                await queries.managed.updateSlurmJobStatus(slurmJobId, runtimeStatus, updatedAt);
-                job = { ...job, Status: runtimeStatus, UpdatedAt: updatedAt };
+                await queries.managed.updateSlurmJobStatus(slurmJobId, runtimeStatus, nowIso);
+                job = { ...job, Status: runtimeStatus, UpdatedAt: nowIso };
+
+                if ((runtimeElapsed || startedAt) && typeof queries.managed.updateSlurmJobRuntime === "function") {
+                    await queries.managed.updateSlurmJobRuntime(slurmJobId, {
+                        runtime: runtimeElapsed,
+                        startedAt,
+                        updatedAt: nowIso,
+                    });
+                }
+                if (runtimeElapsed) {
+                    job.Runtime = runtimeElapsed;
+                }
+                if (startedAt) {
+                    job.StartedAt = startedAt;
+                }
 
                 // Just transitioned into a terminal state - in "rsync" mode,
                 // pull results (weights, logs) back from the submission
@@ -152,13 +250,93 @@ async function getSlurmJobStatus(req, res) {
                         }
                     }
                 }
+            } else if (runtimeStatus === job.Status && ((runtimeElapsed && runtimeElapsed !== job.Runtime) || startedAt)) {
+                if (typeof queries.managed.updateSlurmJobRuntime === "function") {
+                    await queries.managed.updateSlurmJobRuntime(slurmJobId, {
+                        runtime: runtimeElapsed,
+                        startedAt,
+                        updatedAt: nowIso,
+                    });
+                }
+                job = {
+                    ...job,
+                    Runtime: runtimeElapsed || job.Runtime,
+                    StartedAt: startedAt || job.StartedAt,
+                    UpdatedAt: nowIso,
+                };
             }
         }
 
-        return res.status(200).json({ success: true, job });
+        return res.status(200).json({ success: true, job: enrichSlurmJob(job) });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error fetching Slurm job status" });
+    }
+}
+
+// POST /api/v2/slurm/jobs/:slurmJobId/cancel - cancel a running/pending Slurm job.
+async function cancelSlurmJobHandler(req, res) {
+    const username = req.cookies && req.cookies.Username;
+    const { slurmJobId } = req.params;
+
+    if (!username) {
+        return res.status(403).json({ success: false, error: "Not authorized" });
+    }
+
+    if (!hasSlurmAccess(username)) {
+        return res.status(403).json({ success: false, error: "Slurm access is not enabled for this user" });
+    }
+
+    if (!isSlurmConfigured()) {
+        return res.status(400).json({ success: false, error: "Slurm is not configured on this server" });
+    }
+
+    try {
+        const result = await queries.managed.getSlurmJob(slurmJobId);
+        const job = result && result.row;
+
+        if (!job || job.Username !== username) {
+            return res.status(404).json({ success: false, error: "Job not found" });
+        }
+
+        if (TERMINAL_STATUSES.has(job.Status)) {
+            return res.status(400).json({ success: false, error: `Job is already in terminal state: ${job.Status}` });
+        }
+
+        await cancelSlurmJob(slurmJobId);
+
+        const updatedAt = new Date().toISOString();
+        await queries.managed.updateSlurmJobStatus(slurmJobId, "CANCELLED", updatedAt);
+
+        const updatedJob = {
+            ...job,
+            Status: "CANCELLED",
+            UpdatedAt: updatedAt,
+        };
+        const runtime = computeFallbackRuntime(updatedJob);
+        if (runtime && typeof queries.managed.updateSlurmJobRuntime === "function") {
+            await queries.managed.updateSlurmJobRuntime(slurmJobId, { runtime, updatedAt });
+        }
+        updatedJob.Runtime = runtime;
+
+        if (job.RunPath) {
+            try {
+                const logTimestamp = getLogTimestamp(job.RunPath);
+                if (logTimestamp && fs.existsSync(job.RunPath)) {
+                    const errLogPath = path.join(job.RunPath, `${logTimestamp}-error.log`);
+                    if (!fs.existsSync(errLogPath)) {
+                        fs.writeFileSync(errLogPath, "Job cancelled by user\n");
+                    }
+                }
+            } catch (markerErr) {
+                global.logger.error("Error writing cancellation error marker:", markerErr);
+            }
+        }
+
+        return res.status(200).json({ success: true, job: enrichSlurmJob(updatedJob) });
+    } catch (err) {
+        global.logger.error("Error cancelling Slurm job:", err);
+        return res.status(500).json({ success: false, error: "Error cancelling Slurm job: " + err.message });
     }
 }
 
@@ -213,6 +391,7 @@ async function submitTrainingJob(req, res) {
             submission.runPath,
             new Date().toISOString(),
             partition,
+            submission.jobName,
         );
 
         return res.status(200).json({ success: true, slurmJobId, runPath: submission.runPath });
@@ -269,6 +448,7 @@ async function submitInferenceJob(req, res) {
             submission.runPath,
             new Date().toISOString(),
             partition,
+            submission.jobName,
         );
 
         return res.status(200).json({ success: true, slurmJobId, runPath: submission.runPath });
@@ -282,6 +462,7 @@ module.exports = {
     getSlurmAccess,
     listSlurmJobs,
     getSlurmJobStatus,
+    cancelSlurmJob: cancelSlurmJobHandler,
     submitTrainingJob,
     submitInferenceJob,
 };

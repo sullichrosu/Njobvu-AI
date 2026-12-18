@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function yolovx(req, res) {
     var PName = req.body.PName,
         Admin = req.body.Admin,
@@ -13,6 +15,7 @@ async function yolovx(req, res) {
         yolovxPathFile = trainingPath + "/yolovxPaths.txt";
 
     if (fs.existsSync(yolovxPath)) {
+        ensureTrainingDirs(projectPath);
         fs.writeFile(
             yolovxPathFile,
             yolovxPath + "\n",

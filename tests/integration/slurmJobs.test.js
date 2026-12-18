@@ -8,6 +8,7 @@ jest.mock('../../queries/queries', () => ({
         getSlurmJob: jest.fn(),
         recordSlurmJob: jest.fn(),
         updateSlurmJobStatus: jest.fn(),
+        updateSlurmJobRuntime: jest.fn(),
         listPartitionsForUser: jest.fn(),
     },
 }));
@@ -15,6 +16,8 @@ jest.mock('../../queries/queries', () => ({
 jest.mock('../../utils/slurmSubmit', () => ({
     submitSbatchJob: jest.fn(),
     getSlurmJobRuntimeStatus: jest.fn(),
+    getSlurmJobRuntimeDetails: jest.fn(),
+    cancelSlurmJob: jest.fn(),
 }));
 
 jest.mock('../../utils/slurmTrainingJob', () => ({
@@ -33,7 +36,12 @@ const request = require('supertest');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const queries = require('../../queries/queries');
-const { submitSbatchJob, getSlurmJobRuntimeStatus } = require('../../utils/slurmSubmit');
+const {
+    submitSbatchJob,
+    getSlurmJobRuntimeStatus,
+    getSlurmJobRuntimeDetails,
+    cancelSlurmJob,
+} = require('../../utils/slurmSubmit');
 const { prepareTrainingSubmission } = require('../../utils/slurmTrainingJob');
 const { prepareYoloTrainingSubmission } = require('../../utils/slurmYoloTrainingJob');
 const { prepareInferenceSubmission } = require('../../utils/slurmInferenceJob');
@@ -41,6 +49,7 @@ const {
     getSlurmAccess,
     listSlurmJobs,
     getSlurmJobStatus,
+    cancelSlurmJob: cancelSlurmJobRoute,
     submitTrainingJob,
     submitInferenceJob,
 } = require('../../routes/api/v2/slurmJobs');
@@ -53,6 +62,8 @@ function buildTestApp() {
     app.get('/api/v2/slurm/access', getSlurmAccess);
     app.get('/api/v2/slurm/jobs', listSlurmJobs);
     app.get('/api/v2/slurm/jobs/:slurmJobId', getSlurmJobStatus);
+    app.post('/api/v2/slurm/jobs/:slurmJobId/cancel', cancelSlurmJobRoute);
+    app.delete('/api/v2/slurm/jobs/:slurmJobId', cancelSlurmJobRoute);
     app.post('/api/v2/slurm/training-jobs', submitTrainingJob);
     app.post('/api/v2/slurm/inference-jobs', submitInferenceJob);
 
@@ -168,9 +179,16 @@ describe('Slurm job routes', () => {
             expect(res.statusCode).toBe(403);
         });
 
-        it('returns the requesting user\'s job history', async () => {
+        it('returns the requesting user\'s job history with enriched JobName, LogTimestamp, and Runtime', async () => {
             queries.managed.listSlurmJobsForUser.mockResolvedValue({
-                rows: [{ SlurmJobId: '123', Status: 'RUNNING' }],
+                rows: [{
+                    SlurmJobId: '123',
+                    Status: 'RUNNING',
+                    PName: 'proj',
+                    JobType: 'training',
+                    RunPath: '/proj/training/logs/1700000000',
+                    Runtime: '1:23',
+                }],
             });
 
             const res = await request(app)
@@ -178,7 +196,16 @@ describe('Slurm job routes', () => {
                 .set('Cookie', ['Username=testuser']);
 
             expect(res.statusCode).toBe(200);
-            expect(res.body.jobs).toEqual([{ SlurmJobId: '123', Status: 'RUNNING' }]);
+            expect(res.body.jobs).toEqual([{
+                SlurmJobId: '123',
+                Status: 'RUNNING',
+                PName: 'proj',
+                JobType: 'training',
+                RunPath: '/proj/training/logs/1700000000',
+                JobName: 'training_proj_1700000000',
+                LogTimestamp: '1700000000',
+                Runtime: '1:23',
+            }]);
             expect(queries.managed.listSlurmJobsForUser).toHaveBeenCalledWith('testuser');
         });
     });
@@ -220,12 +247,12 @@ describe('Slurm job routes', () => {
             expect(getSlurmJobRuntimeStatus).not.toHaveBeenCalled();
         });
 
-        it('refreshes and persists status from the scheduler when not yet terminal', async () => {
+        it('refreshes and persists status and runtime from the scheduler when not yet terminal', async () => {
             global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
             queries.managed.getSlurmJob.mockResolvedValue({
                 row: { SlurmJobId: '123', Username: 'testuser', Status: 'PENDING' },
             });
-            getSlurmJobRuntimeStatus.mockResolvedValue('RUNNING');
+            getSlurmJobRuntimeDetails.mockResolvedValue({ status: 'RUNNING', runtime: '0:42' });
 
             const res = await request(app)
                 .get('/api/v2/slurm/jobs/123')
@@ -233,8 +260,41 @@ describe('Slurm job routes', () => {
 
             expect(res.statusCode).toBe(200);
             expect(res.body.job.Status).toBe('RUNNING');
-            expect(getSlurmJobRuntimeStatus).toHaveBeenCalledWith('123');
+            expect(res.body.job.Runtime).toBe('0:42');
+            expect(getSlurmJobRuntimeDetails).toHaveBeenCalledWith('123');
             expect(queries.managed.updateSlurmJobStatus).toHaveBeenCalledWith('123', 'RUNNING', expect.any(String));
+            expect(queries.managed.updateSlurmJobRuntime).toHaveBeenCalledWith('123', {
+                runtime: '0:42',
+                startedAt: expect.any(String),
+                updatedAt: expect.any(String),
+            });
+        });
+
+        it('updates persisted runtime even while status stays RUNNING', async () => {
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: {
+                    SlurmJobId: '123',
+                    Username: 'testuser',
+                    Status: 'RUNNING',
+                    Runtime: '0:10',
+                    StartedAt: '2026-01-01T00:00:00.000Z',
+                },
+            });
+            getSlurmJobRuntimeDetails.mockResolvedValue({ status: 'RUNNING', runtime: '0:25' });
+
+            const res = await request(app)
+                .get('/api/v2/slurm/jobs/123')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(200);
+            expect(res.body.job.Runtime).toBe('0:25');
+            expect(queries.managed.updateSlurmJobStatus).not.toHaveBeenCalled();
+            expect(queries.managed.updateSlurmJobRuntime).toHaveBeenCalledWith('123', {
+                runtime: '0:25',
+                startedAt: null,
+                updatedAt: expect.any(String),
+            });
         });
 
         it('does not re-query the scheduler once a job is in a terminal state', async () => {
@@ -259,7 +319,7 @@ describe('Slurm job routes', () => {
             queries.managed.getSlurmJob.mockResolvedValue({
                 row: { SlurmJobId: '123', Username: 'testuser', Status: 'RUNNING', RunPath: runPath },
             });
-            getSlurmJobRuntimeStatus.mockResolvedValue('COMPLETED');
+            getSlurmJobRuntimeDetails.mockResolvedValue({ status: 'COMPLETED', runtime: '00:02:15' });
 
             const res = await request(app)
                 .get('/api/v2/slurm/jobs/123')
@@ -278,7 +338,7 @@ describe('Slurm job routes', () => {
             queries.managed.getSlurmJob.mockResolvedValue({
                 row: { SlurmJobId: '123', Username: 'testuser', Status: 'RUNNING', RunPath: runPath },
             });
-            getSlurmJobRuntimeStatus.mockResolvedValue('FAILED');
+            getSlurmJobRuntimeDetails.mockResolvedValue({ status: 'FAILED', runtime: '00:00:10' });
 
             const res = await request(app)
                 .get('/api/v2/slurm/jobs/123')
@@ -370,6 +430,7 @@ describe('Slurm job routes', () => {
                 '/proj/training/logs/123',
                 expect.any(String),
                 undefined,
+                'train_proj_123',
             );
         });
 
@@ -447,7 +508,7 @@ describe('Slurm job routes', () => {
             expect(res.statusCode).toBe(200);
             expect(submitSbatchJob).toHaveBeenCalledWith(expect.objectContaining({ partition: 'gpu' }));
             expect(queries.managed.recordSlurmJob).toHaveBeenCalledWith(
-                '999', 'testuser', 'proj', 'admin', 'training', '/proj/training/logs/123', expect.any(String), 'gpu',
+                '999', 'testuser', 'proj', 'admin', 'training', '/proj/training/logs/123', expect.any(String), 'gpu', 'train_proj_123',
             );
         });
 
@@ -490,7 +551,7 @@ describe('Slurm job routes', () => {
             expect(prepareYoloTrainingSubmission).toHaveBeenCalledTimes(1);
             expect(prepareTrainingSubmission).not.toHaveBeenCalled();
             expect(queries.managed.recordSlurmJob).toHaveBeenCalledWith(
-                '777', 'testuser', 'proj', 'admin', 'training', '/proj/training/logs/456', expect.any(String), undefined,
+                '777', 'testuser', 'proj', 'admin', 'training', '/proj/training/logs/456', expect.any(String), undefined, 'train_yolo_proj_456',
             );
         });
 
@@ -588,6 +649,7 @@ describe('Slurm job routes', () => {
                     '/proj/inference/logs/123',
                     expect.any(String),
                     undefined,
+                    `inference_${inferenceType}_proj_123`,
                 );
             },
         );
@@ -606,6 +668,86 @@ describe('Slurm job routes', () => {
 
             expect(res.statusCode).toBe(500);
             expect(queries.managed.recordSlurmJob).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('POST /api/v2/slurm/jobs/:slurmJobId/cancel', () => {
+        it('rejects unauthenticated requests', async () => {
+            const res = await request(app).post('/api/v2/slurm/jobs/123/cancel');
+
+            expect(res.statusCode).toBe(403);
+        });
+
+        it('rejects users without Slurm access', async () => {
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: ['alice'] };
+
+            const res = await request(app)
+                .post('/api/v2/slurm/jobs/123/cancel')
+                .set('Cookie', ['Username=bob']);
+
+            expect(res.statusCode).toBe(403);
+            expect(cancelSlurmJob).not.toHaveBeenCalled();
+        });
+
+        it('404s when job does not exist or belongs to another user', async () => {
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: { SlurmJobId: '123', Username: 'other', Status: 'RUNNING' },
+            });
+
+            const res = await request(app)
+                .post('/api/v2/slurm/jobs/123/cancel')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(404);
+            expect(cancelSlurmJob).not.toHaveBeenCalled();
+        });
+
+        it('rejects cancelling a job that is already in a terminal state', async () => {
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: { SlurmJobId: '123', Username: 'testuser', Status: 'COMPLETED' },
+            });
+
+            const res = await request(app)
+                .post('/api/v2/slurm/jobs/123/cancel')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(400);
+            expect(cancelSlurmJob).not.toHaveBeenCalled();
+        });
+
+        it('cancels a running/pending job via scancel and updates DB status + error marker', async () => {
+            const runPath = fs.mkdtempSync(path.join(os.tmpdir(), 'slurm-cancel-test-'));
+            const runDir = path.join(runPath, '1700000000');
+            fs.mkdirSync(runDir, { recursive: true });
+
+            global.configFile = { slurm_bin_path: '/opt/slurm/bin', slurm_allowed_users: [] };
+            queries.managed.getSlurmJob.mockResolvedValue({
+                row: {
+                    SlurmJobId: '123',
+                    Username: 'testuser',
+                    PName: 'proj',
+                    JobType: 'training',
+                    Status: 'RUNNING',
+                    RunPath: runDir,
+                    SubmittedAt: '2026-01-01T00:00:00.000Z',
+                },
+            });
+            cancelSlurmJob.mockResolvedValue({ slurmJobId: '123' });
+
+            const res = await request(app)
+                .post('/api/v2/slurm/jobs/123/cancel')
+                .set('Cookie', ['Username=testuser']);
+
+            expect(res.statusCode).toBe(200);
+            expect(res.body.success).toBe(true);
+            expect(res.body.job.Status).toBe('CANCELLED');
+            expect(cancelSlurmJob).toHaveBeenCalledWith('123');
+            expect(queries.managed.updateSlurmJobStatus).toHaveBeenCalledWith('123', 'CANCELLED', expect.any(String));
+            expect(fs.existsSync(path.join(runDir, '1700000000-error.log'))).toBe(true);
+
+            fs.rmSync(runPath, { recursive: true, force: true });
         });
     });
 });

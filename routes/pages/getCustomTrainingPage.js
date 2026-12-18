@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function getTrainingPage(req, res) {
     const readdir = util.promisify(fs.readdir);
     const readFile = util.promisify(fs.readFile);
@@ -40,20 +42,7 @@ async function getTrainingPage(req, res) {
         python_path = training_path + "/python",
         python_path_file = training_path + "/Paths.txt";
 
-    if (!fs.existsSync(training_path)) {
-        fs.mkdirSync(training_path);
-        fs.mkdirSync(log_path);
-        fs.mkdirSync(python_path);
-        fs.mkdirSync(weights_path);
-
-        fs.writeFile(python_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    } else if (!fs.existsSync(weights_path)) {
-        fs.mkdirSync(weights_path);
-    }
+    ensureTrainingDirs(project_path, fs);
 
     // connect to project database
     var tdb = new sqlite3.Database(path, (err) => {

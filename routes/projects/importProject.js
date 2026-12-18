@@ -3,15 +3,20 @@ const rimraf = require("../../public/libraries/rimraf");
 const queries = require("../../queries/queries");
 const { Client } = require("../../queries/client");
 const flattenDirectory = require("../../utils/flattenDirectory");
+const { sanitizeProjectName, sanitizeFileName } = require("../../utils/sanitizeName");
 
 async function importProject(req, res) {
     req.setTimeout(600000);
 
     var uploadImages = req.files["upload_file"],
-        projectName = req.body.project_name,
+        projectName = sanitizeProjectName(req.body.project_name),
         username = req.cookies.Username,
         autoSave = 1,
         projectDescription = "none";
+
+    if (!projectName) {
+        return res.status(400).send("Invalid project name");
+    }
 
     var publicPath = currentPath.replace("projects"),
         mainPath = publicPath + "public/projects/", // $LABELING_TOOL_PATH/public/projects/
@@ -52,7 +57,7 @@ async function importProject(req, res) {
         fs.mkdirSync(projectPath);
     }
 
-    var zipPath = projectPath + "/" + uploadImages.name; // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
+    var zipPath = projectPath + "/" + sanitizeFileName(uploadImages.name); // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
     await uploadImages.mv(zipPath);
 
     var found = 0;
@@ -142,10 +147,7 @@ async function importProject(req, res) {
 
             for (let j = 0; j < images.length; j++) {
                 var oldImg = oldDbImages.find((oldImg) => oldImg === image);
-                var image = images[j];
-                image = image.trim();
-                image = image.split(" ").join("_");
-                image = image.split("+").join("_");
+                var image = sanitizeFileName(images[j]);
                 let ext = image.split(".").pop();
 
                 if (image != oldImg) {

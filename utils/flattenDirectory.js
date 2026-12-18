@@ -1,5 +1,6 @@
 const path = require("path");
 const fs = require("fs");
+const { sanitizeProjectName, sanitizeFileName } = require("./sanitizeName");
 
 const IMAGE_EXTENSIONS = new Set([
     ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".gif", ".webp"
@@ -51,13 +52,15 @@ async function flattenDirectory(directory) {
 
     for (const filePath of allFiles) {
         const fileName = path.basename(filePath);
+        const trimmedFileName = fileName.trim();
         const relPath = path.relative(directory, filePath);
-        const ext = path.extname(fileName).toLowerCase();
+        const ext = path.extname(trimmedFileName).toLowerCase();
 
         // Remove junk files, hidden system files, or archive files inside the target dir
         if (
             JUNK_FILES.has(fileName) ||
-            fileName.startsWith("._") ||
+            JUNK_FILES.has(trimmedFileName) ||
+            trimmedFileName.startsWith("._") ||
             ext === ".zip" ||
             ext === ".7z"
         ) {
@@ -74,8 +77,8 @@ async function flattenDirectory(directory) {
             continue;
         }
 
-        // Clean filename: remove leading/trailing spaces and replace spaces and '+' with '_'
-        let cleanName = fileName.trim().replace(/[ +]/g, "_");
+        // Clean filename: trim whitespace and replace spaces and special characters with '_'
+        let cleanName = sanitizeFileName(fileName);
 
         const targetPath = path.join(directory, cleanName);
 
@@ -89,7 +92,7 @@ async function flattenDirectory(directory) {
         let finalTargetPath = targetPath;
 
         if (fs.existsSync(finalTargetPath) && finalTargetPath !== filePath) {
-            const relDir = path.dirname(relPath).replace(/[\\/ +]/g, "_").trim();
+            const relDir = sanitizeProjectName(path.dirname(relPath)) || "dir";
             const extName = path.extname(cleanName);
             const baseName = path.basename(cleanName, extName);
             finalTargetName = `${relDir}_${baseName}${extName}`;

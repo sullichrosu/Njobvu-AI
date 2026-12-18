@@ -6,6 +6,7 @@ const queries = require("../../queries/queries");
 const rimraf = require("../../public/libraries/rimraf");
 const { Client } = require("../../queries/client");
 const flattenDirectory = require("../../utils/flattenDirectory");
+const { sanitizeProjectName, sanitizeFileName } = require("../../utils/sanitizeName");
 
 async function createProject(req, res) {
     const files = req.files || {};
@@ -15,12 +16,16 @@ async function createProject(req, res) {
     const uploadBootstrap = files["upload_bootstrap"] ?? null;
 
     var publicPath = currentPath;
-    var projectName = req.body["project_name"],
+    var projectName = sanitizeProjectName(req.body["project_name"]),
         frameRate = req.body["frame_rate"],
-        inputClasses = req.body["input_classes"],
+        inputClasses = req.body["input_classes"] || "",
         autoSave = 1,
         username = req.cookies.Username,
         projectDescription = "none";
+
+    if (!projectName) {
+        return res.status(400).send("Invalid project name");
+    }
 
     inputClasses = inputClasses.split(",");
 
@@ -100,7 +105,7 @@ async function createProject(req, res) {
     }
 
     if (uploadImages) {
-        var zipPath = imagesPath + "/" + uploadImages.name; // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
+        var zipPath = imagesPath + "/" + sanitizeFileName(uploadImages.name); // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
 
         await uploadImages.mv(zipPath);
         global.logger.debug("File Uploaded", uploadImages.name);
@@ -141,7 +146,7 @@ async function createProject(req, res) {
     }
 
     if (uploadVideo) {
-        var videoPath = imagesPath + "/" + uploadVideo.name; // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
+        var videoPath = imagesPath + "/" + sanitizeFileName(uploadVideo.name); // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
         frameRate *= 30;
 
         await uploadVideo.mv(videoPath);
@@ -183,9 +188,7 @@ async function createProject(req, res) {
 
                 var temp = imagesPath + "/" + files[i];
 
-                files[i] = files[i].trim();
-                files[i] = files[i].split(" ").join("_");
-                files[i] = files[i].split("+").join("_");
+                files[i] = sanitizeFileName(files[i]);
 
                 fs.rename(temp, imagesPath + "/" + files[i], () => { });
 
@@ -244,9 +247,7 @@ async function createProject(req, res) {
 
                     let temp = modelDir + "/" + bfiles[i];
 
-                    bfiles[i] = bfiles[i].trim();
-                    bfiles[i] = bfiles[i].split(" ").join("_");
-                    bfiles[i] = bfiles[i].split("+").join("_");
+                    bfiles[i] = sanitizeFileName(bfiles[i]);
 
                     const fullPath = modelDir + "/" + bfiles[i];
 

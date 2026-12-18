@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function getYoloPage(req, res) {
     const readdir = util.promisify(fs.readdir);
     const readFile = util.promisify(fs.readFile);
@@ -41,30 +43,7 @@ async function getYoloPage(req, res) {
         python_path_file = training_path + "/Paths.txt",
         darknet_path_file = training_path + "/darknetPaths.txt";
 
-    if (!fs.existsSync(training_path)) {
-        fs.mkdirSync(training_path);
-        fs.mkdirSync(log_path);
-        fs.mkdirSync(python_path);
-        fs.mkdirSync(weights_path);
-        fs.writeFile(python_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-        fs.writeFile(darknet_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    } else if (!fs.existsSync(weights_path)) {
-        fs.mkdirSync(weights_path);
-    } else if (!fs.existsSync(darknet_path_file)) {
-        fs.writeFile(darknet_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    }
+    ensureTrainingDirs(project_path, fs);
 
     // connect to project database
     var tdb = new sqlite3.Database(path, (err) => {

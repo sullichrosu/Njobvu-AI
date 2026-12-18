@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const queries = require("../../../queries/queries");
+const { sanitizeFileName: sanitizeFileNameUtil } = require("../../../utils/sanitizeName");
 const {
     buildS3Client,
     verifyBucketAccess,
@@ -21,12 +22,7 @@ function isOwner(req, admin) {
 }
 
 function sanitizeFileName(name) {
-    return name
-        .trim()
-        .split(" ")
-        .join("_")
-        .split("+")
-        .join("_");
+    return sanitizeFileNameUtil(name);
 }
 
 // Two distinct S3 keys can share a basename (e.g. "2024/img.jpg" and

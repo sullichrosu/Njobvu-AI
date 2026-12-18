@@ -87,4 +87,13 @@ describe("flattenDirectory utility", () => {
         expect(fs.existsSync(path.join(testDir, "valid.png"))).toBe(true);
         expect(fs.existsSync(path.join(testDir, "readme.txt"))).toBe(false);
     });
+
+    it("should trim whitespace and replace spaces and special characters in uploaded image filenames", async () => {
+        fs.writeFileSync(path.join(testDir, "  my photo (1) + test!@#$.jpg "), "fake jpg");
+
+        const result = await flattenDirectory(testDir);
+
+        expect(result).toEqual(["my_photo_1_test.jpg"]);
+        expect(fs.existsSync(path.join(testDir, "my_photo_1_test.jpg"))).toBe(true);
+    });
 });

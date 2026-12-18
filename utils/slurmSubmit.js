@@ -29,10 +29,14 @@ async function submitSbatchJob({ jobName, command, runPath, logFile, errFile, pa
             return reject(new Error("Slurm is not configured (slurm_bin_path is not set)"));
         }
 
+        const safeJobName = String(jobName || "njobvu_job")
+            .trim()
+            .replace(/[^a-zA-Z0-9._-]+/g, "_") || "njobvu_job";
+
         const scriptPath = path.join(runPath, "slurm_submit.sh");
         const scriptContent = [
             "#!/bin/bash",
-            `#SBATCH --job-name=${jobName}`,
+            `#SBATCH --job-name=${safeJobName}`,
             ...(partition ? [`#SBATCH --partition=${partition}`] : []),
             `#SBATCH --output=${logFile}`,
             `#SBATCH --error=${errFile}`,
@@ -64,18 +68,11 @@ async function submitSbatchJob({ jobName, command, runPath, logFile, errFile, pa
     });
 }
 
-// Best-effort live status lookup for a previously submitted job. `squeue`
-// defaults to showing only pending/running jobs, so `--states=all` is needed
-// to catch terminal states (completed/failed/cancelled) while the scheduler
-// still remembers the job - that window is short and clusters vary on how
-// long they keep it. `sacct` is the long-term fallback for jobs that have
-// aged out of squeue entirely, but accounting storage is an optional Slurm
-// feature some clusters run without, in which case `sacct` always errors and
-// this just falls through to returning null. Returns null (never throws)
-// when the scheduler can't be reached or the job id is unknown to it either
-// way - callers should treat that as "no update available" and keep the
-// last known DB status.
-function getSlurmJobRuntimeStatus(slurmJobId) {
+// Best-effort live status + runtime lookup for a previously submitted job.
+// Queries `squeue` for `State|TimeUsed` (`%T|%M`), falling back to `sacct`
+// (`State|Elapsed` with `-P`) once the job has aged out of squeue. Returns
+// `{ status, runtime }` or `null` when unknown/unreachable.
+function getSlurmJobRuntimeDetails(slurmJobId) {
     return new Promise((resolve) => {
         const slurmBinPath = (global.configFile && global.configFile.slurm_bin_path) || "";
 
@@ -85,18 +82,32 @@ function getSlurmJobRuntimeStatus(slurmJobId) {
 
         const squeueBin = path.join(slurmBinPath, "squeue");
 
-        execFile(squeueBin, ["-j", String(slurmJobId), "--states=all", "-h", "-o", "%T"], (err, stdout) => {
-            const squeueStatus = !err && stdout && stdout.trim() ? stdout.trim().split("\n")[0] : null;
+        execFile(squeueBin, ["-j", String(slurmJobId), "--states=all", "-h", "-o", "%T|%M"], (err, stdout) => {
+            const firstLine = !err && stdout && stdout.trim() ? stdout.trim().split("\n")[0] : null;
 
-            if (squeueStatus) {
-                return resolve(squeueStatus);
+            if (firstLine) {
+                const parts = firstLine.split("|");
+                const squeueStatus = parts[0] ? parts[0].trim() : null;
+                const squeueRuntime = parts[1] ? parts[1].trim() : null;
+
+                if (squeueStatus) {
+                    return resolve({ status: squeueStatus, runtime: squeueRuntime || null });
+                }
             }
 
             const sacctBin = path.join(slurmBinPath, "sacct");
 
-            execFile(sacctBin, ["-j", String(slurmJobId), "-n", "-o", "State", "-X"], (sacctErr, sacctStdout) => {
+            execFile(sacctBin, ["-j", String(slurmJobId), "-n", "-o", "State,Elapsed", "-P", "-X"], (sacctErr, sacctStdout) => {
                 if (!sacctErr && sacctStdout && sacctStdout.trim()) {
-                    return resolve(sacctStdout.trim().split("\n")[0].trim().split(" ")[0]);
+                    const line = sacctStdout.trim().split("\n")[0].trim();
+                    const parts = line.split("|");
+                    const stateRaw = parts[0] ? parts[0].trim() : "";
+                    const sacctStatus = stateRaw ? stateRaw.split(" ")[0] : null;
+                    const sacctRuntime = parts[1] ? parts[1].trim() : null;
+
+                    if (sacctStatus) {
+                        return resolve({ status: sacctStatus, runtime: sacctRuntime || null });
+                    }
                 }
 
                 resolve(null);
@@ -105,4 +116,40 @@ function getSlurmJobRuntimeStatus(slurmJobId) {
     });
 }
 
-module.exports = { submitSbatchJob, getSlurmJobRuntimeStatus };
+function getSlurmJobRuntimeStatus(slurmJobId) {
+    return getSlurmJobRuntimeDetails(slurmJobId).then((details) => (details ? details.status : null));
+}
+
+// Cancels a submitted Slurm job via `scancel`. Rejects if Slurm is not
+// configured, the job ID is invalid, or `scancel` exits with an error.
+function cancelSlurmJob(slurmJobId) {
+    return new Promise((resolve, reject) => {
+        const slurmBinPath = (global.configFile && global.configFile.slurm_bin_path) || "";
+
+        if (!slurmBinPath) {
+            return reject(new Error("Slurm is not configured (slurm_bin_path is not set)"));
+        }
+
+        const jobIdStr = String(slurmJobId || "").trim();
+        if (!jobIdStr || !/^[A-Za-z0-9_.-]+$/.test(jobIdStr) || jobIdStr.startsWith("-")) {
+            return reject(new Error("Invalid Slurm job id"));
+        }
+
+        const scancelBin = path.join(slurmBinPath, "scancel");
+
+        execFile(scancelBin, [jobIdStr], (err, stdout, stderr) => {
+            if (err) {
+                return reject(new Error((stderr && stderr.trim()) || err.message));
+            }
+
+            resolve({ slurmJobId: jobIdStr });
+        });
+    });
+}
+
+module.exports = {
+    submitSbatchJob,
+    getSlurmJobRuntimeStatus,
+    getSlurmJobRuntimeDetails,
+    cancelSlurmJob,
+};

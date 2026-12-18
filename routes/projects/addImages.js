@@ -4,6 +4,7 @@ const rimraf = require("../../public/libraries/rimraf");
 const StreamZip = require("node-stream-zip");
 const queries = require("../../queries/queries");
 const flattenDirectory = require("../../utils/flattenDirectory");
+const { sanitizeFileName } = require("../../utils/sanitizeName");
 
 async function addImages(req, res) {
     var uploadImages = req.files["upload_images"],
@@ -43,7 +44,7 @@ async function addImages(req, res) {
 
     var newImages = [];
 
-    var zipPath = projectPath + "/" + uploadImages.name; // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
+    var zipPath = projectPath + "/" + sanitizeFileName(uploadImages.name); // $LABELING_TOOL_PATH/public/projects/{projectName}/{zip_file_name}
     await uploadImages.mv(zipPath);
 
     var zip = new StreamZip({ file: zipPath });

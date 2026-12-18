@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function getDownloadPage(req, res) {
     // get URL variables
     var IDX = parseInt(req.query.IDX),
@@ -32,19 +34,7 @@ async function getDownloadPage(req, res) {
         (python_path = training_path + "/python"),
         (weights_path = training_path + "/weights");
 
-    if (!fs.existsSync(training_path)) {
-        fs.mkdirSync(training_path);
-        fs.mkdirSync(log_path);
-        fs.mkdirSync(python_path);
-        fs.mkdirSync(weights_path);
-        fs.writeFile(python_path_file, "", function (err) {
-            if (err) {
-                global.logger.error(err);
-            }
-        });
-    } else if (!fs.existsSync(weights_path)) {
-        fs.mkdirSync(weights_path);
-    }
+    ensureTrainingDirs(main_path + admin + "-" + PName, fs);
 
     var ddb = new sqlite3.Database(path, (err) => {
         if (err) {

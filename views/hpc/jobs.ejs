@@ -17,11 +17,14 @@
                     <thead class="thead-dark">
                         <tr>
                             <th scope="col">Slurm Job ID</th>
+                            <th scope="col">Job Name</th>
                             <th scope="col">Project</th>
                             <th scope="col">Type</th>
                             <th scope="col">Partition</th>
                             <th scope="col">Status</th>
+                            <th scope="col">Runtime</th>
                             <th scope="col">Submitted</th>
+                            <th scope="col">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="hpc-jobs-body"></tbody>
@@ -35,6 +38,16 @@
 <script>
     var TERMINAL_STATUSES = ["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"];
     var POLL_INTERVAL_MS = 10000;
+    var jobsById = {};
+
+    function escapeHtml(str) {
+        return String(str || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
 
     function statusBadgeClass(status) {
         if (status === "COMPLETED") return "badge-success";
@@ -43,29 +56,137 @@
         return "badge-secondary";
     }
 
+    function formatElapsedSeconds(totalSeconds) {
+        if (totalSeconds < 0 || !isFinite(totalSeconds)) return "—";
+        var s = Math.floor(totalSeconds);
+        var days = Math.floor(s / 86400);
+        var hours = Math.floor((s % 86400) / 3600);
+        var mins = Math.floor((s % 3600) / 60);
+        var secs = s % 60;
+        var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+        if (days > 0) return days + "-" + pad(hours) + ":" + pad(mins) + ":" + pad(secs);
+        if (hours > 0) return hours + ":" + pad(mins) + ":" + pad(secs);
+        return mins + ":" + pad(secs);
+    }
+
+    function formatJobRuntime(job) {
+        if (job.Runtime) {
+            return job.Runtime;
+        }
+        if (job.Status === "PENDING" || job.Status === "CONFIGURING") {
+            return "0:00";
+        }
+        var startStr = job.StartedAt || job.SubmittedAt;
+        if (!startStr) return "—";
+        var startMs = Date.parse(startStr);
+        if (!isFinite(startMs)) return "—";
+        if (TERMINAL_STATUSES.indexOf(job.Status) !== -1) {
+            var endMs = job.UpdatedAt ? Date.parse(job.UpdatedAt) : NaN;
+            if (!isFinite(endMs)) return "—";
+            return formatElapsedSeconds(Math.max(0, (endMs - startMs) / 1000));
+        }
+        return formatElapsedSeconds(Math.max(0, (Date.now() - startMs) / 1000));
+    }
+
+    function getLogTimestamp(job) {
+        if (job.LogTimestamp) return job.LogTimestamp;
+        if (!job.RunPath) return "";
+        var clean = String(job.RunPath).replace(/\\/g, "/").replace(/\/+$/, "");
+        var parts = clean.split("/");
+        return parts[parts.length - 1] || "";
+    }
+
+    function renderJobNameCell(job) {
+        var logTs = getLogTimestamp(job);
+        var name = job.JobName || (logTs ? (job.JobType || "job") + "_" + (job.PName || "") + "_" + logTs : job.SlurmJobId);
+        var html = "<div>" + escapeHtml(name) + "</div>";
+        if (logTs) {
+            html += '<small class="text-muted">' + escapeHtml(logTs) + ".log</small>";
+        }
+        return html;
+    }
+
+    function renderActionsCell(job) {
+        if (TERMINAL_STATUSES.indexOf(job.Status) !== -1) {
+            return '<span class="text-muted">—</span>';
+        }
+        return '<button type="button" class="btn btn-sm btn-danger" id="hpc-job-cancel-' + escapeHtml(job.SlurmJobId) + '" onclick="cancelJob(\'' + escapeHtml(job.SlurmJobId) + '\')">Cancel</button>';
+    }
+
     function renderRow(job) {
+        jobsById[job.SlurmJobId] = job;
         var row = document.createElement("tr");
         row.id = "hpc-job-row-" + job.SlurmJobId;
         row.innerHTML =
-            "<td>" + job.SlurmJobId + "</td>" +
-            "<td>" + (job.Admin || "") + "-" + (job.PName || "") + "</td>" +
-            "<td>" + (job.JobType || "") + "</td>" +
-            "<td>" + (job.Partition || "—") + "</td>" +
-            '<td><span class="badge ' + statusBadgeClass(job.Status) + '" id="hpc-job-status-' + job.SlurmJobId + '">' + job.Status + "</span></td>" +
-            "<td>" + (job.SubmittedAt ? new Date(job.SubmittedAt).toLocaleString() : "") + "</td>";
+            "<td>" + escapeHtml(job.SlurmJobId) + "</td>" +
+            "<td>" + renderJobNameCell(job) + "</td>" +
+            "<td>" + escapeHtml((job.Admin || "") + "-" + (job.PName || "")) + "</td>" +
+            "<td>" + escapeHtml(job.JobType || "") + "</td>" +
+            "<td>" + escapeHtml(job.Partition || "—") + "</td>" +
+            '<td><span class="badge ' + statusBadgeClass(job.Status) + '" id="hpc-job-status-' + escapeHtml(job.SlurmJobId) + '">' + escapeHtml(job.Status) + "</span></td>" +
+            '<td id="hpc-job-runtime-' + escapeHtml(job.SlurmJobId) + '">' + escapeHtml(formatJobRuntime(job)) + "</td>" +
+            "<td>" + escapeHtml(job.SubmittedAt ? new Date(job.SubmittedAt).toLocaleString() : "") + "</td>" +
+            '<td id="hpc-job-actions-' + escapeHtml(job.SlurmJobId) + '">' + renderActionsCell(job) + "</td>";
         return row;
     }
 
     function updateRowStatus(job) {
+        jobsById[job.SlurmJobId] = job;
         var badge = document.getElementById("hpc-job-status-" + job.SlurmJobId);
         if (badge) {
             badge.textContent = job.Status;
             badge.className = "badge " + statusBadgeClass(job.Status);
         }
+        var runtimeEl = document.getElementById("hpc-job-runtime-" + job.SlurmJobId);
+        if (runtimeEl) {
+            runtimeEl.textContent = formatJobRuntime(job);
+        }
+        var actionsEl = document.getElementById("hpc-job-actions-" + job.SlurmJobId);
+        if (actionsEl) {
+            actionsEl.innerHTML = renderActionsCell(job);
+        }
+    }
+
+    function cancelJob(slurmJobId) {
+        if (!confirm("Cancel Slurm job " + slurmJobId + "?")) {
+            return;
+        }
+        var btn = document.getElementById("hpc-job-cancel-" + slurmJobId);
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "Cancelling...";
+        }
+
+        fetch("/api/v2/slurm/jobs/" + encodeURIComponent(slurmJobId) + "/cancel", {
+            method: "POST",
+        })
+            .then(function (resp) { return resp.json(); })
+            .then(function (body) {
+                if (!body.success) {
+                    alert(body.error || "Failed to cancel HPC job");
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = "Cancel";
+                    }
+                    return;
+                }
+
+                if (body.job) {
+                    updateRowStatus(body.job);
+                }
+            })
+            .catch(function (error) {
+                console.log("Failed to cancel HPC job " + slurmJobId + ":", error);
+                alert("Failed to cancel HPC job");
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Cancel";
+                }
+            });
     }
 
     function pollJob(slurmJobId) {
-        fetch("/api/v2/slurm/jobs/" + slurmJobId)
+        fetch("/api/v2/slurm/jobs/" + encodeURIComponent(slurmJobId))
             .then(function (resp) { return resp.json(); })
             .then(function (body) {
                 if (!body.success || !body.job) {
@@ -105,7 +226,7 @@
                     tbody.appendChild(renderRow(job));
 
                     if (TERMINAL_STATUSES.indexOf(job.Status) === -1) {
-                        setTimeout(function () { pollJob(job.SlurmJobId); }, POLL_INTERVAL_MS);
+                        pollJob(job.SlurmJobId);
                     }
                 });
             })

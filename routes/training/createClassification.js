@@ -3,6 +3,8 @@ const unzipFile = require("../../utils/unzipFile");
 const deleteDir = require("../../utils/deleteDir");
 const pythonScript = require("../../utils/pythonScript");
 const queries = require("../../queries/queries");
+const { sanitizeProjectName, sanitizeFileName } = require("../../utils/sanitizeName");
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
 
 async function createClassification(req, res) {
     if (!req.files || !req.files.upload_images) {
@@ -18,7 +20,10 @@ async function createClassification(req, res) {
     }
 
     let username = req.cookies.Username;
-    let projectName = req.body.projectName;
+    let projectName = sanitizeProjectName(req.body.projectName);
+    if (!projectName) {
+        return res.status(400).send("Invalid project name.");
+    }
     let dbName = projectName;
 
     let publicPath = __dirname.replace("routes", "").replace("training", ""),
@@ -32,13 +37,14 @@ async function createClassification(req, res) {
         if (!fs.existsSync(projectPath)) {
             fs.mkdirSync(projectPath);
         }
+        ensureTrainingDirs(projectPath);
     } catch (err) {
         global.logger.error("Error creating directories:", err);
         return res.status(500).send("Error creating directories.");
     }
 
     const uploadedFile = req.files.upload_images;
-    const targetPath = `${projectPath}/${uploadedFile.name.trim().replace(/[ 0+]/g, "_")}`;
+    const targetPath = `${projectPath}/${sanitizeFileName(uploadedFile.name)}`;
 
     try {
         await new Promise((resolve, reject) => {

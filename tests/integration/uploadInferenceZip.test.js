@@ -67,4 +67,17 @@ describe('uploadInferenceFile Controller', () => {
         });
         expect(req.files.upload_inference.mv).not.toHaveBeenCalled();
     });
+
+    it('sanitizes spaces and special characters in uploaded inference filename', async () => {
+        const { req, res } = mockReqRes('  my sample (1) + test!.jpg ');
+        await uploadInferenceFile(req, res);
+
+        expect(res.send).toHaveBeenCalledWith({
+            Success: 'Your inference file has been uploaded and saved',
+        });
+        expect(req.files.upload_inference.mv).toHaveBeenCalledWith(
+            expect.stringMatching(/my_sample_1_test\.jpg$/),
+            expect.any(Function),
+        );
+    });
 });

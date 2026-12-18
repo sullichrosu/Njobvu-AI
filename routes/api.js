@@ -78,6 +78,7 @@ const {
     getSlurmAccess,
     listSlurmJobs,
     getSlurmJobStatus,
+    cancelSlurmJob,
     submitTrainingJob,
     submitInferenceJob,
 } = require("./api/v2/slurmJobs");
@@ -208,6 +209,8 @@ api.get("/api/v2/projects/:admin/:projectName/images/:imageName", getProjectImag
 api.get("/api/v2/slurm/access", getSlurmAccess);
 api.get("/api/v2/slurm/jobs", listSlurmJobs);
 api.get("/api/v2/slurm/jobs/:slurmJobId", getSlurmJobStatus);
+api.post("/api/v2/slurm/jobs/:slurmJobId/cancel", cancelSlurmJob);
+api.delete("/api/v2/slurm/jobs/:slurmJobId", cancelSlurmJob);
 api.post("/api/v2/slurm/training-jobs", submitTrainingJob);
 api.post("/api/v2/slurm/inference-jobs", submitInferenceJob);
 

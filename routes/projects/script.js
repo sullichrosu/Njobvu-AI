@@ -1,3 +1,5 @@
+const { ensureTrainingDirs } = require("../../utils/ensureProjectDirs");
+
 async function script(req, res) {
     var PName = req.body.PName,
         Admin = req.body.Admin,
@@ -16,11 +18,9 @@ async function script(req, res) {
     if (pythonFile.name.split(".").pop() != "py") {
         res.send({ Success: "ERROR: Wrong filetype. Must by type .py" });
     } else {
-        await pythonFile.mv(pythonFilePath);
+        ensureTrainingDirs(projectPath);
 
-        if (!fs.existsSync(trainingPath)) {
-            fs.mkdirSync(trainingPath);
-        }
+        await pythonFile.mv(pythonFilePath);
 
         res.send({ Success: "Your script has been uploaded and saved" });
     }
