@@ -12,34 +12,39 @@ const { BUILTIN_STEP_SCHEMAS, normalizeStepParams, defaultStepParams } = require
 
 const ROOT = path.join(__dirname, '..', '..');
 const VIEW = fs.readFileSync(path.join(ROOT, 'views', 'settings', 'preprocessingSettings.ejs'), 'utf8');
+// The step editor (STEP_TYPES, renderPipeline) is shared by the pre- and post-processing pages.
+const EDITOR_SRC = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pipelineEditor.js'), 'utf8');
 const RUNNER = fs.readFileSync(path.join(ROOT, 'controllers', 'preprocessing', 'run_pipeline.py'), 'utf8');
 
-/** STEP_TYPES object literal from the settings page script, evaluated. */
+/** STEP_TYPES exported by the shared editor (public/js/pipelineEditor.js). */
 function uiStepTypes() {
-    const start = VIEW.indexOf('const STEP_TYPES = {');
-    expect(start).toBeGreaterThan(-1);
-    let depth = 0;
-    let i = VIEW.indexOf('{', start);
-    const open = i;
-    for (; i < VIEW.length; i++) {
-        if (VIEW[i] === '{') depth++;
-        if (VIEW[i] === '}' && --depth === 0) break;
-    }
-    return new Function(`return (${VIEW.slice(open, i + 1)});`)();
+    return require('../../public/js/pipelineEditor').STEP_TYPES;
 }
 
-/** Body of a `function name(` / `async function name(` in the settings page script. */
-function uiFunctionBody(name) {
-    const start = VIEW.search(new RegExp(`(async )?function ${name}\\(`));
-    expect(start).toBeGreaterThan(-1);
+/** Text of the `{ ... }` block that starts at the first `{` at or after `start`. */
+function blockAt(source, start) {
     let depth = 0;
-    let i = VIEW.indexOf('{', start);
+    let i = source.indexOf('{', start);
     const open = i;
-    for (; i < VIEW.length; i++) {
-        if (VIEW[i] === '{') depth++;
-        if (VIEW[i] === '}' && --depth === 0) break;
+    for (; i < source.length; i++) {
+        if (source[i] === '{') depth++;
+        if (source[i] === '}' && --depth === 0) break;
     }
-    return VIEW.slice(open, i + 1);
+    return source.slice(open, i + 1);
+}
+
+/** STEP_TYPES object literal parsed straight out of the editor source. */
+function uiStepTypesFromSource() {
+    const start = EDITOR_SRC.indexOf('const STEP_TYPES = {');
+    expect(start).toBeGreaterThan(-1);
+    return new Function(`return (${blockAt(EDITOR_SRC, start)});`)();
+}
+
+/** Body of a `function name(` / `async function name(` in `source` (default: the settings page). */
+function uiFunctionBody(name, source = VIEW) {
+    const start = source.search(new RegExp(`(async )?function ${name}\\(`));
+    expect(start).toBeGreaterThan(-1);
+    return blockAt(source, start);
 }
 
 const UI_KIND = { range: 'number', number: 'number', checkbox: 'boolean', select: 'select', color: 'color' };
@@ -134,9 +139,17 @@ describe('built-in step parameters', () => {
 });
 
 describe('settings page wiring', () => {
+    it('the editor module exposes the same STEP_TYPES its source declares', () => {
+        expect(uiStepTypesFromSource()).toEqual(uiStepTypes());
+    });
+
+    it('"Apply to All Images" sends the selected pipeline id', () => {
+        expect(uiFunctionBody('applyToAll')).toMatch(/pipelineId:\s*selected\.id/);
+    });
+
     it('"Apply to All Images" saves the pipeline before starting the job', () => {
         const body = uiFunctionBody('applyToAll');
-        const save = body.indexOf('persistPipeline(');
+        const save = body.indexOf('editor.save(');
         const apply = body.indexOf('/apply');
         expect(save).toBeGreaterThan(-1);
         expect(apply).toBeGreaterThan(save);
@@ -144,7 +157,7 @@ describe('settings page wiring', () => {
     });
 
     it('never stores NaN from an emptied number box', () => {
-        const render = uiFunctionBody('renderPipeline');
+        const render = uiFunctionBody('renderPipeline', EDITOR_SRC);
         expect(render).toMatch(/Number\.isNaN\(value\)\) return;/);
     });
 });

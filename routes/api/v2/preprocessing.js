@@ -20,6 +20,9 @@ const MAX_SCRIPT_SIZE_BYTES = 1024 * 1024; // 1MB is generous for a single pre-p
 const MAX_PARAMS_JSON_LENGTH = 10000;
 const MAX_PYTHON_PATH_LENGTH = 1024;
 const JOB_ID_PATTERN = /^\d+$/;
+const PIPELINE_KINDS = new Set(["pre", "post"]);
+const PIPELINE_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const MAX_PIPELINE_NAME_LENGTH = 100;
 
 function jobStatusPath(projectPath, jobId) {
     return path.join(projectPath, "preprocessing", "jobs", `${jobId}-status.json`);
@@ -144,39 +147,383 @@ function validatePipelineBody(pipeline, existingScriptIds) {
     return null;
 }
 
-async function getPreprocessingPipeline(req, res) {
-    const { admin, projectName } = req.params;
+// ---- Named pipelines ----------------------------------------------------------------------
 
-    if (!isOwner(req, admin)) {
-        return res.status(403).json({ success: false, error: "Not authorized for this project" });
+// Schema/migration runs once per project per process (server.js also runs it at start-up;
+// this covers projects whose database appeared later, e.g. imported while running).
+const schemaReady = new Map();
+function ensureSchema(projectPath) {
+    if (!schemaReady.has(projectPath)) {
+        const pending = Promise.resolve(queries.project.ensurePipelineSchema(projectPath)).catch((err) => {
+            schemaReady.delete(projectPath);
+            throw err;
+        });
+        schemaReady.set(projectPath, pending);
+    }
+    return schemaReady.get(projectPath);
+}
+
+function rowsOf(result) {
+    if (Array.isArray(result)) return result;
+    return (result && result.rows) || [];
+}
+
+function rowOf(result) {
+    if (!result) return null;
+    return Object.prototype.hasOwnProperty.call(result, "row") ? result.row || null : result;
+}
+
+/** Trimmed, control characters removed, 1-100 characters. Returns { value } or { error }. */
+function normalizePipelineName(raw) {
+    if (typeof raw !== "string") return { error: "name is required and must be a string" };
+    const value = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+    if (!value) return { error: "name must not be empty" };
+    if (value.length > MAX_PIPELINE_NAME_LENGTH) {
+        return { error: `name is too long (max ${MAX_PIPELINE_NAME_LENGTH} characters)` };
+    }
+    return { value };
+}
+
+function serializePipelineRow(row) {
+    return {
+        id: row.PipelineId,
+        name: row.Name,
+        kind: row.Kind,
+        createdAt: row.CreatedAt,
+        updatedAt: row.UpdatedAt,
+        ...(row.StepCount !== undefined ? { stepCount: Number(row.StepCount) || 0 } : {}),
+        ...(row.EnabledStepCount !== undefined ? { enabledStepCount: Number(row.EnabledStepCount) || 0 } : {}),
+    };
+}
+
+function serializeStepRow(row) {
+    return {
+        id: row.StepId,
+        type: row.StepType,
+        scriptId: row.ScriptId || undefined,
+        enabled: !!row.Enabled,
+        order: row.StepOrder,
+        params: normalizeStepParams(row.StepType, JSON.parse(row.Params || "{}")),
+    };
+}
+
+function serializeScriptRow(row) {
+    return {
+        id: row.ScriptId,
+        name: row.Name,
+        filename: row.FileName,
+        uploadedAt: row.UploadedAt,
+        pythonPath: row.PythonPath || null,
+    };
+}
+
+/**
+ * Looks up a pipeline by id, optionally requiring a kind.
+ * Returns { pipeline } (the DB row) or { status, error }.
+ */
+async function resolvePipeline(projectPath, pipelineId, kind) {
+    if (typeof pipelineId !== "string" || !PIPELINE_ID_PATTERN.test(pipelineId)) {
+        return { status: 400, error: "Invalid pipeline id" };
+    }
+    const row = rowOf(await queries.project.getPipelineById(projectPath, pipelineId));
+    if (!row) {
+        return { status: 404, error: "Pipeline not found" };
+    }
+    if (kind && row.Kind !== kind) {
+        const label = row.Kind === "post" ? "post-processing" : "pre-processing";
+        const wanted = kind === "post" ? "post-processing" : "pre-processing";
+        return { status: 400, error: `Pipeline "${row.Name}" is a ${label} pipeline; a ${wanted} pipeline is required here` };
+    }
+    return { pipeline: row };
+}
+
+/** The oldest pipeline of a kind (the migrated "Default" for pre), or null. */
+async function firstPipelineOfKind(projectPath, kind) {
+    const rows = rowsOf(await queries.project.listPipelines(projectPath, kind));
+    return rows[0] || null;
+}
+
+/** Validates + normalizes a step list and stores it as the pipeline's steps. Returns { error } or {}. */
+async function replacePipelineSteps(projectPath, pipelineId, pipeline) {
+    const scriptsResult = await queries.project.getCustomScripts(projectPath);
+    const existingScriptIds = new Set(rowsOf(scriptsResult).map((row) => row.ScriptId));
+
+    const validationError = validatePipelineBody(pipeline, existingScriptIds);
+    if (validationError) {
+        return { error: validationError };
     }
 
-    const projectPath = getProjectPath(admin, projectName);
-    if (!fs.existsSync(projectPath)) {
-        return res.status(404).json({ success: false, error: "Project not found" });
+    // Step ids are unique across pipelines; never let a client reuse one owned by another
+    // pipeline (that would collide on the primary key or silently steal the step).
+    const foreignIds = new Set(
+        rowsOf(await queries.project.getForeignStepIds(projectPath, pipelineId)).map((row) => row.StepId),
+    );
+    const seen = new Set();
+    const normalizedSteps = pipeline.map((step, index) => {
+        let id = typeof step.id === "string" && PIPELINE_ID_PATTERN.test(step.id) ? step.id : null;
+        if (!id || foreignIds.has(id) || seen.has(id)) id = crypto.randomUUID();
+        seen.add(id);
+        return {
+            id,
+            type: step.type,
+            scriptId: step.type === "custom" ? step.scriptId : null,
+            enabled: !!step.enabled,
+            order: index,
+            // Typed/clamped/defaulted here so the runner never sees null or a string number.
+            params: normalizeStepParams(step.type, step.params),
+        };
+    });
+
+    await queries.project.replacePipeline(projectPath, pipelineId, normalizedSteps);
+    return {};
+}
+
+async function createPipelineRecord(projectPath, name, kind) {
+    const pipeline = { id: crypto.randomUUID(), name, kind, createdAt: new Date().toISOString() };
+    await queries.project.createPipeline(projectPath, pipeline);
+    return pipeline;
+}
+
+/**
+ * GET /api/v2/projects/:admin/:projectName/preprocessing/pipelines?kind=pre|post
+ */
+async function listPipelines(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const kind = req.query.kind;
+    if (kind !== undefined && !PIPELINE_KINDS.has(kind)) {
+        return res.status(400).json({ success: false, error: "kind must be \"pre\" or \"post\"" });
     }
 
     try {
-        const steps = await queries.project.getPipeline(projectPath);
-        const scripts = await queries.project.getCustomScripts(projectPath);
+        await ensureSchema(projectPath);
+        const rows = rowsOf(await queries.project.listPipelines(projectPath, kind));
+        return res.status(200).json({ success: true, pipelines: rows.map(serializePipelineRow) });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error listing pipelines" });
+    }
+}
+
+/**
+ * POST /api/v2/projects/:admin/:projectName/preprocessing/pipelines
+ * Body { name, kind: "pre"|"post", copyFrom?: pipelineId, pipeline?: steps[] } -> 201 { pipeline }.
+ */
+async function createPipeline(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const body = req.body || {};
+    if (!PIPELINE_KINDS.has(body.kind)) {
+        return res.status(400).json({ success: false, error: "kind must be \"pre\" or \"post\"" });
+    }
+    const nameResult = normalizePipelineName(body.name);
+    if (nameResult.error) {
+        return res.status(400).json({ success: false, error: nameResult.error });
+    }
+    if (body.copyFrom !== undefined && body.pipeline !== undefined) {
+        return res.status(400).json({ success: false, error: "Pass either copyFrom or pipeline, not both" });
+    }
+
+    try {
+        await ensureSchema(projectPath);
+
+        if (rowOf(await queries.project.findPipelineByName(projectPath, body.kind, nameResult.value))) {
+            return res.status(409).json({ success: false, error: `A ${body.kind} pipeline named "${nameResult.value}" already exists` });
+        }
+
+        let initialSteps = [];
+        if (body.copyFrom !== undefined) {
+            // Copying across kinds is allowed: e.g. reuse a pre pipeline as a post pipeline.
+            const source = await resolvePipeline(projectPath, body.copyFrom);
+            if (source.error) {
+                return res.status(source.status === 404 ? 404 : 400).json({ success: false, error: `copyFrom: ${source.error}` });
+            }
+            initialSteps = rowsOf(await queries.project.getPipeline(projectPath, source.pipeline.PipelineId))
+                .map((row) => ({ ...serializeStepRow(row), id: undefined }));
+        } else if (body.pipeline !== undefined) {
+            initialSteps = body.pipeline;
+        }
+
+        // Validate the steps before creating anything so a bad body leaves no empty pipeline.
+        const scriptIds = new Set(rowsOf(await queries.project.getCustomScripts(projectPath)).map((r) => r.ScriptId));
+        const validationError = validatePipelineBody(initialSteps, scriptIds);
+        if (validationError) {
+            return res.status(400).json({ success: false, error: validationError });
+        }
+
+        const pipeline = await createPipelineRecord(projectPath, nameResult.value, body.kind);
+        if (initialSteps.length) {
+            await replacePipelineSteps(projectPath, pipeline.id, initialSteps);
+        }
+
+        return res.status(201).json({
+            success: true,
+            pipeline: { id: pipeline.id, name: pipeline.name, kind: pipeline.kind, createdAt: pipeline.createdAt, updatedAt: pipeline.createdAt },
+        });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error creating pipeline" });
+    }
+}
+
+/**
+ * GET /api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId
+ * -> { pipeline: meta, steps, customScripts }
+ */
+async function getPipelineDetail(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    try {
+        await ensureSchema(projectPath);
+        const found = await resolvePipeline(projectPath, req.params.pipelineId);
+        if (found.error) {
+            return res.status(found.status).json({ success: false, error: found.error });
+        }
+        const steps = rowsOf(await queries.project.getPipeline(projectPath, found.pipeline.PipelineId));
+        const scripts = rowsOf(await queries.project.getCustomScripts(projectPath));
+        return res.status(200).json({
+            success: true,
+            pipeline: serializePipelineRow(found.pipeline),
+            steps: steps.map(serializeStepRow),
+            customScripts: scripts.map(serializeScriptRow),
+        });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error fetching pipeline" });
+    }
+}
+
+/**
+ * PATCH /api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId
+ * Body { name } renames. A pipeline's kind cannot change (copy it instead).
+ */
+async function updatePipeline(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const body = req.body || {};
+    if (body.kind !== undefined) {
+        return res.status(400).json({ success: false, error: "A pipeline's kind cannot be changed; create a copy with copyFrom instead" });
+    }
+    const nameResult = normalizePipelineName(body.name);
+    if (nameResult.error) {
+        return res.status(400).json({ success: false, error: nameResult.error });
+    }
+
+    try {
+        await ensureSchema(projectPath);
+        const found = await resolvePipeline(projectPath, req.params.pipelineId);
+        if (found.error) {
+            return res.status(found.status).json({ success: false, error: found.error });
+        }
+        const clash = rowOf(await queries.project.findPipelineByName(projectPath, found.pipeline.Kind, nameResult.value));
+        if (clash && clash.PipelineId !== found.pipeline.PipelineId) {
+            return res.status(409).json({ success: false, error: `A ${found.pipeline.Kind} pipeline named "${nameResult.value}" already exists` });
+        }
+        await queries.project.renamePipeline(projectPath, found.pipeline.PipelineId, nameResult.value);
+        return res.status(200).json({ success: true, pipeline: { id: found.pipeline.PipelineId, name: nameResult.value, kind: found.pipeline.Kind } });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error renaming pipeline" });
+    }
+}
+
+/**
+ * PUT /api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId/steps
+ * Body { pipeline: steps[] } replaces the pipeline's steps.
+ */
+async function savePipelineSteps(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const steps = req.body ? req.body.pipeline : undefined;
+    if (steps === undefined) {
+        return res.status(400).json({ success: false, error: "pipeline (an array of steps) is required" });
+    }
+
+    try {
+        await ensureSchema(projectPath);
+        const found = await resolvePipeline(projectPath, req.params.pipelineId);
+        if (found.error) {
+            return res.status(found.status).json({ success: false, error: found.error });
+        }
+        const result = await replacePipelineSteps(projectPath, found.pipeline.PipelineId, steps);
+        if (result.error) {
+            return res.status(400).json({ success: false, error: result.error });
+        }
+        return res.status(200).json({ success: true });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error saving pipeline" });
+    }
+}
+
+/**
+ * DELETE /api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId
+ * Removes the pipeline and its steps. Batches/outputs it already produced are kept.
+ */
+async function deletePipeline(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    try {
+        await ensureSchema(projectPath);
+        const found = await resolvePipeline(projectPath, req.params.pipelineId);
+        if (found.error) {
+            return res.status(found.status).json({ success: false, error: found.error });
+        }
+        await queries.project.deletePipeline(projectPath, found.pipeline.PipelineId);
+        return res.status(200).json({ success: true });
+    } catch (err) {
+        global.logger.error(err);
+        return res.status(500).json({ success: false, error: "Error deleting pipeline" });
+    }
+}
+
+/**
+ * GET /api/v2/projects/:admin/:projectName/preprocessing[?pipelineId=...|?kind=pre|post]
+ *
+ * Kept for older clients: one pipeline's steps plus the custom scripts. Without a
+ * pipelineId it returns the oldest pipeline of `kind` (default "pre", i.e. the migrated
+ * "Default" pipeline). Also lists that kind's pipelines.
+ */
+async function getPreprocessingPipeline(req, res) {
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
+
+    const kind = req.query.kind === undefined ? "pre" : req.query.kind;
+    if (!PIPELINE_KINDS.has(kind)) {
+        return res.status(400).json({ success: false, error: "kind must be \"pre\" or \"post\"" });
+    }
+
+    try {
+        await ensureSchema(projectPath);
+        let selected = null;
+        if (req.query.pipelineId !== undefined) {
+            const found = await resolvePipeline(projectPath, req.query.pipelineId, kind);
+            if (found.error) {
+                return res.status(found.status).json({ success: false, error: found.error });
+            }
+            selected = found.pipeline;
+        } else {
+            selected = await firstPipelineOfKind(projectPath, kind);
+        }
+
+        const pipelines = rowsOf(await queries.project.listPipelines(projectPath, kind));
+        const steps = selected ? rowsOf(await queries.project.getPipeline(projectPath, selected.PipelineId)) : [];
+        const scripts = rowsOf(await queries.project.getCustomScripts(projectPath));
 
         return res.status(200).json({
             success: true,
-            pipeline: (steps.rows || steps || []).map((row) => ({
-                id: row.StepId,
-                type: row.StepType,
-                scriptId: row.ScriptId || undefined,
-                enabled: !!row.Enabled,
-                order: row.StepOrder,
-                params: normalizeStepParams(row.StepType, JSON.parse(row.Params || "{}")),
-            })),
-            customScripts: (scripts.rows || scripts || []).map((row) => ({
-                id: row.ScriptId,
-                name: row.Name,
-                filename: row.FileName,
-                uploadedAt: row.UploadedAt,
-                pythonPath: row.PythonPath || null,
-            })),
+            kind,
+            pipelineId: selected ? selected.PipelineId : null,
+            pipelineName: selected ? selected.Name : null,
+            pipelines: pipelines.map(serializePipelineRow),
+            pipeline: steps.map(serializeStepRow),
+            customScripts: scripts.map(serializeScriptRow),
         });
     } catch (err) {
         global.logger.error(err);
@@ -184,44 +531,48 @@ async function getPreprocessingPipeline(req, res) {
     }
 }
 
+/**
+ * PUT /api/v2/projects/:admin/:projectName/preprocessing
+ *
+ * Kept for older clients: Body { pipeline, pipelineId? }. Without a pipelineId it saves
+ * into the oldest pre-processing pipeline, creating "Default" when there is none.
+ */
 async function savePreprocessingPipeline(req, res) {
-    const { admin, projectName } = req.params;
+    const projectPath = authorizeProject(req, res);
+    if (!projectPath) return;
 
-    if (!isOwner(req, admin)) {
-        return res.status(403).json({ success: false, error: "Not authorized for this project" });
-    }
-
-    const projectPath = getProjectPath(admin, projectName);
-    if (!fs.existsSync(projectPath)) {
-        return res.status(404).json({ success: false, error: "Project not found" });
-    }
-
-    const pipeline = (req.body && req.body.pipeline) || [];
+    const body = req.body || {};
+    const pipeline = body.pipeline || [];
 
     try {
-        const scriptsResult = await queries.project.getCustomScripts(projectPath);
-        const existingScriptIds = new Set(
-            (scriptsResult.rows || scriptsResult || []).map((row) => row.ScriptId),
-        );
-
-        const validationError = validatePipelineBody(pipeline, existingScriptIds);
-        if (validationError) {
-            return res.status(400).json({ success: false, error: validationError });
+        await ensureSchema(projectPath);
+        let pipelineId;
+        if (body.pipelineId !== undefined) {
+            const found = await resolvePipeline(projectPath, body.pipelineId);
+            if (found.error) {
+                return res.status(found.status).json({ success: false, error: found.error });
+            }
+            pipelineId = found.pipeline.PipelineId;
+        } else {
+            const first = await firstPipelineOfKind(projectPath, "pre");
+            if (first) {
+                pipelineId = first.PipelineId;
+            } else {
+                // Validate first so a bad body doesn't leave an empty "Default" behind.
+                const scriptIds = new Set(rowsOf(await queries.project.getCustomScripts(projectPath)).map((r) => r.ScriptId));
+                const validationError = validatePipelineBody(pipeline, scriptIds);
+                if (validationError) {
+                    return res.status(400).json({ success: false, error: validationError });
+                }
+                pipelineId = (await createPipelineRecord(projectPath, "Default", "pre")).id;
+            }
         }
 
-        const normalizedSteps = pipeline.map((step, index) => ({
-            id: step.id || crypto.randomUUID(),
-            type: step.type,
-            scriptId: step.type === "custom" ? step.scriptId : null,
-            enabled: !!step.enabled,
-            order: index,
-            // Typed/clamped/defaulted here so the runner never sees null or a string number.
-            params: normalizeStepParams(step.type, step.params),
-        }));
-
-        await queries.project.replacePipeline(projectPath, normalizedSteps);
-
-        return res.status(200).json({ success: true });
+        const result = await replacePipelineSteps(projectPath, pipelineId, pipeline);
+        if (result.error) {
+            return res.status(400).json({ success: false, error: result.error });
+        }
+        return res.status(200).json({ success: true, pipelineId });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error saving pre-processing pipeline" });
@@ -358,14 +709,12 @@ async function deleteCustomScript(req, res) {
  * Enabled pipeline steps in run order, shaped for run_pipeline.py's manifest.
  * Returns { steps } or { error } (a 400-worthy message).
  */
-async function loadEnabledSteps(projectPath) {
-    const stepsResult = await queries.project.getPipeline(projectPath);
+async function loadEnabledSteps(projectPath, pipelineId) {
+    const stepsResult = await queries.project.getPipeline(projectPath, pipelineId);
     const scriptsResult = await queries.project.getCustomScripts(projectPath);
-    const scriptsById = new Map(
-        (scriptsResult.rows || scriptsResult || []).map((row) => [row.ScriptId, row]),
-    );
+    const scriptsById = new Map(rowsOf(scriptsResult).map((row) => [row.ScriptId, row]));
 
-    const steps = (stepsResult.rows || stepsResult || [])
+    const steps = rowsOf(stepsResult)
         .filter((row) => !!row.Enabled)
         .sort((a, b) => a.StepOrder - b.StepOrder)
         .map((row) => {
@@ -494,12 +843,39 @@ function startPipelineJob({ projectPath, jobId, steps, imagesPath, outputPath, l
     );
 }
 
+/**
+ * Pipeline an apply request runs: body.pipelineId (must be of `kind`), or - only when
+ * `allowDefault` - the oldest pipeline of that kind. Returns { pipeline } or { status, error }.
+ */
+async function pipelineForApply(projectPath, body, kind, allowDefault) {
+    const requested = body ? body.pipelineId : undefined;
+    if (requested === undefined || requested === null || requested === "") {
+        if (!allowDefault) {
+            return { status: 400, error: "pipelineId is required" };
+        }
+        const first = await firstPipelineOfKind(projectPath, kind);
+        return first ? { pipeline: first } : { status: 400, error: "No pre-processing pipeline exists yet; create one first" };
+    }
+    return resolvePipeline(projectPath, requested, kind);
+}
+
+/**
+ * POST /api/v2/projects/:admin/:projectName/preprocessing/apply
+ * Body { pipelineId?, name? }: runs a pre pipeline over the project's images.
+ * pipelineId is optional for older clients (falls back to the oldest pre pipeline).
+ */
 async function applyPreprocessingPipeline(req, res) {
     const projectPath = authorizeProject(req, res);
     if (!projectPath) return;
 
     try {
-        const loaded = await loadEnabledSteps(projectPath);
+        await ensureSchema(projectPath);
+        const selected = await pipelineForApply(projectPath, req.body, "pre", true);
+        if (selected.error) {
+            return res.status(selected.status).json({ success: false, error: selected.error });
+        }
+
+        const loaded = await loadEnabledSteps(projectPath, selected.pipeline.PipelineId);
         if (loaded.error) {
             return res.status(400).json({ success: false, error: loaded.error });
         }
@@ -511,9 +887,11 @@ async function applyPreprocessingPipeline(req, res) {
 
         const jobId = newJobId();
         ensureJobsDir(projectPath);
-        if (nameResult.value) {
-            batches.writeBatchName(projectPath, jobId, nameResult.value);
-        }
+        batches.writeJobMeta(projectPath, jobId, {
+            pipelineId: selected.pipeline.PipelineId,
+            pipelineName: selected.pipeline.Name,
+            ...(nameResult.value ? { name: nameResult.value } : {}),
+        });
 
         startPipelineJob({
             projectPath,
@@ -524,7 +902,7 @@ async function applyPreprocessingPipeline(req, res) {
             label: "Pre-processing",
         });
 
-        return res.status(200).json({ success: true, jobId });
+        return res.status(200).json({ success: true, jobId, pipelineId: selected.pipeline.PipelineId });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error starting pre-processing job" });
@@ -534,7 +912,7 @@ async function applyPreprocessingPipeline(req, res) {
 /**
  * POST /api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/apply
  *
- * Post-processing: runs the project's saved pipeline over a finished inference run's
+ * Body { pipelineId, name? }. Post-processing: runs a saved post pipeline over a finished inference run's
  * output images. Output lands in inference/logs/<runId>/postprocessing/<jobId>/ so it
  * is downloaded and deleted along with the run; progress is polled through the same
  * /preprocessing/jobs/:jobId endpoint as pre-processing.
@@ -557,7 +935,13 @@ async function applyPostprocessingToInferenceRun(req, res) {
             return res.status(400).json({ success: false, error: "Inference run has no output images" });
         }
 
-        const loaded = await loadEnabledSteps(projectPath);
+        await ensureSchema(projectPath);
+        const selected = await pipelineForApply(projectPath, req.body, "post", false);
+        if (selected.error) {
+            return res.status(selected.status).json({ success: false, error: selected.error });
+        }
+
+        const loaded = await loadEnabledSteps(projectPath, selected.pipeline.PipelineId);
         if (loaded.error) {
             return res.status(400).json({ success: false, error: loaded.error });
         }
@@ -572,6 +956,8 @@ async function applyPostprocessingToInferenceRun(req, res) {
         batches.writeJobMeta(projectPath, jobId, {
             kind: "postprocessing",
             runId: run.runId,
+            pipelineId: selected.pipeline.PipelineId,
+            pipelineName: selected.pipeline.Name,
             ...(nameResult.value ? { name: nameResult.value } : {}),
         });
 
@@ -584,7 +970,7 @@ async function applyPostprocessingToInferenceRun(req, res) {
             label: "Post-processing",
         });
 
-        return res.status(200).json({ success: true, jobId });
+        return res.status(200).json({ success: true, jobId, pipelineId: selected.pipeline.PipelineId });
     } catch (err) {
         global.logger.error(err);
         return res.status(500).json({ success: false, error: "Error starting post-processing job" });
@@ -819,6 +1205,12 @@ module.exports = {
     downloadExampleScript,
     getPreprocessingPipeline,
     savePreprocessingPipeline,
+    listPipelines,
+    createPipeline,
+    getPipelineDetail,
+    updatePipeline,
+    savePipelineSteps,
+    deletePipeline,
     uploadCustomScript,
     setCustomScriptPythonPath,
     deleteCustomScript,

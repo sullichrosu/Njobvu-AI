@@ -935,6 +935,8 @@ async function yoloRun(req, res) {
         selected_classes: selectedClassesList ? selectedClassesList.join(", ") : null,
         max_images: Number.isFinite(maxImages) ? maxImages : null,
         preprocessing_batch: preprocessingBatchId || null,
+        // Which saved pre-processing pipeline produced that batch (null for older batches).
+        preprocessing_pipeline: ppBatch && ppBatch.pipelineName ? ppBatch.pipelineName : null,
         batch,
         subdiv,
         width,

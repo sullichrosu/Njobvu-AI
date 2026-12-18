@@ -34,6 +34,7 @@ const {
     getImageSettingsPage,
     getMergeSettingsPage,
     getPreprocessingSettingsPage,
+    getPostprocessingSettingsPage,
     getServerStatsPage,
     get404Page,
     getValidationHomePage,
@@ -81,6 +82,7 @@ app.get("/config/accessSettings", getAccessSettingsPage);
 app.get("/config/imageSettings", getImageSettingsPage);
 app.get("/config/mergeSettings", getMergeSettingsPage);
 app.get("/config/preprocessingSettings", getPreprocessingSettingsPage);
+app.get("/config/postprocessingSettings", getPostprocessingSettingsPage);
 app.get("/download", getDownloadPage);
 app.get("/labeling", getLabelingPage);
 app.get("/stats", getStatsPage);

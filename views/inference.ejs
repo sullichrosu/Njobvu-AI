@@ -516,10 +516,14 @@ document.addEventListener("click", async function (e) {
             </div>
             <div class="modal-body">
                 <p class="mb-1">
-                    Runs the project's saved pipeline over this inference run's output images.
-                    Edit the steps on the
-                    <a href="/config/preprocessingSettings?IDX=<%= IDX %>">Pre-processing</a> page.
+                    Runs a saved post-processing pipeline over this inference run's output images.
+                    Create and edit pipelines on the
+                    <a href="/config/postprocessingSettings?IDX=<%= IDX %>">Post-processing</a> page.
                 </p>
+                <div class="form-group mb-1">
+                    <label for="postprocessPipelineSelect" class="mb-1"><strong>Pipeline</strong></label>
+                    <select id="postprocessPipelineSelect" class="form-control"></select>
+                </div>
                 <p class="mb-2"><strong>Enabled steps:</strong> <span id="postprocessSteps">Loading...</span></p>
 
                 <div class="input-group mb-2">
@@ -563,7 +567,7 @@ document.addEventListener("click", async function (e) {
 <script>
 (function () {
     const API = "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing";
-    const state = { runId: null, viewer: { jobId: null, images: [], index: 0 } };
+    const state = { runId: null, pipelines: [], running: false, viewer: { jobId: null, images: [], index: 0 } };
 
     const el = (id) => document.getElementById(id);
     const runApi = () => `${API}/inference-runs/${encodeURIComponent(state.runId)}`;
@@ -587,17 +591,59 @@ document.addEventListener("click", async function (e) {
             : `Processing ${job.processed} of ${job.total} image(s)...`;
     }
 
-    async function loadSteps() {
-        const target = el("postprocessSteps");
+    const pipelineStorageKey = `njobvu.pipeline.${API}.post`;
+
+    function rememberedPipelineId() {
+        try { return localStorage.getItem(pipelineStorageKey); } catch (err) { return null; }
+    }
+
+    // Saved post pipelines -> dropdown; the selected one's enabled steps are shown below it.
+    async function loadPipelines() {
+        const select = el("postprocessPipelineSelect");
+        const runBtn = el("postprocessRunBtn");
+        select.textContent = "";
+        runBtn.disabled = true;
         try {
-            const res = await fetch(API);
+            const res = await fetch(`${API}/pipelines?kind=post`);
             const data = await res.json();
             if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            state.pipelines = data.pipelines;
+            if (!data.pipelines.length) {
+                select.add(new Option("No post-processing pipelines yet", ""));
+                select.disabled = true;
+                el("postprocessSteps").textContent = "none (create a pipeline on the Post-processing page first)";
+                return;
+            }
+            select.disabled = false;
+            for (const p of data.pipelines) {
+                select.add(new Option(`${p.name} (${p.enabledStepCount} enabled step${p.enabledStepCount === 1 ? "" : "s"})`, p.id));
+            }
+            const remembered = rememberedPipelineId();
+            if (remembered && data.pipelines.some((p) => p.id === remembered)) select.value = remembered;
+            await loadSteps();
+        } catch (err) {
+            select.disabled = true;
+            el("postprocessSteps").textContent = "could not load pipelines (" + err.message + ")";
+        }
+    }
+
+    async function loadSteps() {
+        const target = el("postprocessSteps");
+        const pipelineId = el("postprocessPipelineSelect").value;
+        el("postprocessRunBtn").disabled = true;
+        if (!pipelineId) return;
+        target.textContent = "Loading...";
+        try {
+            const res = await fetch(`${API}/pipelines/${encodeURIComponent(pipelineId)}`);
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
+            if (el("postprocessPipelineSelect").value !== pipelineId) return; // selection moved on
             const names = new Map((data.customScripts || []).map((s) => [s.id, s.name]));
-            const enabled = (data.pipeline || []).filter((s) => s.enabled)
+            const enabled = (data.steps || []).filter((s) => s.enabled)
                 .map((s) => s.type === "custom" ? (names.get(s.scriptId) || "custom script") : s.type);
-            target.textContent = enabled.length ? enabled.join(" → ") : "none (enable steps on the Pre-processing page first)";
-            el("postprocessRunBtn").disabled = enabled.length === 0;
+            target.textContent = enabled.length ? enabled.join(" → ") : "none (enable steps on the Post-processing page first)";
+            el("postprocessRunBtn").disabled = enabled.length === 0 || state.running;
+            try { localStorage.setItem(pipelineStorageKey, pipelineId); } catch (err) { /* not remembered */ }
         } catch (err) {
             target.textContent = "could not load pipeline (" + err.message + ")";
         }
@@ -621,7 +667,7 @@ document.addEventListener("click", async function (e) {
             for (const job of data.jobs) {
                 const row = body.insertRow();
                 row.insertCell().textContent = job.startedAt ? new Date(job.startedAt).toLocaleString() : job.jobId;
-                row.insertCell().textContent = job.name || "";
+                row.insertCell().textContent = [job.pipelineName ? `[${job.pipelineName}]` : "", job.name || ""].filter(Boolean).join(" ");
                 row.insertCell().textContent = job.steps.join(" → ");
                 row.insertCell().textContent = job.state === "completed"
                     ? `completed (${job.processed} image(s))` : job.state;
@@ -685,12 +731,18 @@ document.addEventListener("click", async function (e) {
 
     async function run() {
         const btn = el("postprocessRunBtn");
+        const pipelineId = el("postprocessPipelineSelect").value;
+        if (!pipelineId) {
+            alert("Pick a post-processing pipeline first.");
+            return;
+        }
         btn.disabled = true;
+        state.running = true;
         try {
             const res = await fetch(`${runApi()}/apply`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: el("postprocessName").value }),
+                body: JSON.stringify({ pipelineId, name: el("postprocessName").value }),
             });
             const data = await res.json();
             if (!res.ok || !data.success) throw new Error(data.error || res.statusText);
@@ -703,7 +755,8 @@ document.addEventListener("click", async function (e) {
         } catch (err) {
             alert("Could not post-process this run.\nReason: " + err.message);
         } finally {
-            btn.disabled = false;
+            state.running = false;
+            btn.disabled = !el("postprocessPipelineSelect").value;
         }
     }
 
@@ -713,13 +766,17 @@ document.addEventListener("click", async function (e) {
         el("postprocessModalTitle").textContent = `Post-process — ${runName}`;
         el("postprocessProgressWrap").classList.add("d-none");
         el("postprocessViewer").classList.add("d-none");
-        loadSteps();
+        loadPipelines();
         const jobs = await loadJobs();
         // Re-attach to a job still running from an earlier visit.
         const running = jobs.find((j) => j.state === "running");
         if (running) {
+            state.running = true;
             el("postprocessRunBtn").disabled = true;
-            pollJob(running.jobId).then(loadJobs).catch(() => {}).finally(() => { el("postprocessRunBtn").disabled = false; });
+            pollJob(running.jobId).then(loadJobs).catch(() => {}).finally(() => {
+                state.running = false;
+                loadSteps();
+            });
         }
     }
 
@@ -728,6 +785,7 @@ document.addEventListener("click", async function (e) {
         if (btn) open(btn.dataset.runId, btn.dataset.runName);
     });
     el("postprocessRunBtn").addEventListener("click", run);
+    el("postprocessPipelineSelect").addEventListener("change", loadSteps);
     el("postprocessPrev").addEventListener("click", () => { state.viewer.index--; showViewerImage(); });
     el("postprocessNext").addEventListener("click", () => { state.viewer.index++; showViewerImage(); });
 })();

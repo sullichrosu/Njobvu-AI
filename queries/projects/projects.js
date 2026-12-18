@@ -1,5 +1,6 @@
 const client = require("../client");
 const getDbClient = require("../getDbClient");
+const preprocessingQueries = require("../preprocessing/preprocessing");
 
 module.exports = {
     managed: {
@@ -226,6 +227,9 @@ module.exports = {
             if (!scriptColumns.some((column) => column.name === "PythonPath")) {
                 await db.run("ALTER TABLE PreprocessingScripts ADD COLUMN PythonPath TEXT DEFAULT NULL");
             }
+
+            // Named pre/post pipelines; moves a pre-existing single pipeline into "Default".
+            await preprocessingQueries.project.ensurePipelineSchema(projectPath);
 
             // Images predates the reviewImage/validateImage/Source/SourceKey columns, so
             // CREATE TABLE IF NOT EXISTS above is a no-op on any project database created

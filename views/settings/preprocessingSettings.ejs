@@ -6,89 +6,15 @@
         <div class="col-md-12">
             <h1>Pre-processing</h1>
             <p>
-                Build a pre-processing pipeline that runs against project images. Add built-in steps or upload
-                your own custom script, drag to reorder, and toggle steps on or off without removing them.
+                Build named pre-processing pipelines that run against project images. Pick a pipeline from the
+                dropdown (or create one), add built-in steps or your own custom script, drag to reorder, and toggle
+                steps on or off without removing them. Each apply is kept as a batch you can train on.
             </p>
             <hr>
         </div>
     </div>
 
-    <div id="preprocessingLoadError" class="alert alert-danger d-none"></div>
-
-    <div class="row">
-        <div class="col-md-4">
-            <div class="card mb-4">
-                <div class="card-header bg-dark text-white">Add a Step</div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label for="stepTypeSelect">Built-in options</label>
-                        <select id="stepTypeSelect" class="form-control">
-                            <option value="illumination_normalization">Illumination Normalization</option>
-                            <option value="resize">Resize</option>
-                            <option value="rotate">Rotate</option>
-                            <option value="crop">Crop</option>
-                            <option value="pad">Pad</option>
-                            <option value="noise">Noise</option>
-                        </select>
-                    </div>
-                    <button type="button" class="btn btn-primary btn-block" id="addStepBtn" style="border-radius: 0">Add Step</button>
-
-                    <hr>
-
-                    <div class="form-group">
-                        <label for="customScriptSelect">Custom scripts</label>
-                        <select id="customScriptSelect" class="form-control">
-                            <option value="" disabled selected>No custom scripts uploaded</option>
-                        </select>
-                    </div>
-                    <button type="button" class="btn btn-primary btn-block mb-3" id="addCustomStepBtn" style="border-radius: 0" disabled>Add Custom Step</button>
-
-                    <div class="form-group">
-                        <label for="customScriptUpload">Upload custom pipeline script (.py)</label>
-                        <input type="file" id="customScriptUpload" class="form-control-file" accept=".py">
-                    </div>
-                    <button type="button" class="btn btn-outline-dark btn-block" id="uploadScriptBtn" style="border-radius: 0">Upload Script</button>
-                    <a class="btn btn-link btn-sm btn-block" id="downloadExampleScriptLink"
-                        href="/api/v2/projects/preprocessing/example-script" download="example_custom_script.py">
-                        Download example script
-                    </a>
-                    <label id="uploadProgress" class="mt-2 text-info d-block" aria-live="polite" aria-atomic="true"></label>
-                </div>
-            </div>
-        </div>
-
-        <div class="col-md-8">
-            <div class="card mb-4">
-                <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
-                    <span>Pipeline</span>
-                    <span class="text-muted" style="font-size: 0.8rem;">Drag the &#9776; handle to reorder</span>
-                </div>
-                <div class="card-body">
-                    <ul id="pipelineList" class="list-group mb-3"></ul>
-                    <p id="pipelineEmptyMsg" class="text-muted d-none">No steps in this pipeline yet. Add one from the left panel.</p>
-
-                    <div class="form-group">
-                        <label for="batchNameInput" class="mb-1">Batch name <span class="text-muted">(optional)</span></label>
-                        <input type="text" id="batchNameInput" class="form-control" maxlength="100"
-                            placeholder="e.g. Greyscale + 640px resize">
-                        <small class="form-text text-muted">Names the processed images from this run so you can find them later.</small>
-                    </div>
-                    <div class="d-flex">
-                        <button type="button" class="btn btn-success mr-2" id="savePipelineBtn" style="border-radius: 0">Save Pipeline</button>
-                        <button type="button" class="btn btn-warning" id="applyAllBtn" style="border-radius: 0">Apply to All Images</button>
-                    </div>
-                    <label id="pipelineStatus" class="mt-2 d-block" aria-live="polite" aria-atomic="true"></label>
-                    <div id="jobProgressWrap" class="d-none mt-2">
-                        <div class="progress" style="height: 1.5rem; border-radius: 0;">
-                            <div id="jobProgressBar" class="progress-bar progress-bar-striped progress-bar-animated"
-                                role="progressbar" style="width: 0%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">0%</div>
-                        </div>
-                        <small id="jobProgressText" class="form-text text-muted" aria-live="polite"></small>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+    <%- include('../includes/pipelineEditor', { kind: 'pre', actionsPartial: 'preprocessingApplyActions' }) %>
 
     <div class="row">
         <div class="col-md-12">
@@ -119,408 +45,17 @@
     </div>
 </div>
 
-<style>
-    #pipelineList .drag-handle {
-        cursor: grab;
-        user-select: none;
-        padding: 0 0.25rem;
-        line-height: 1;
-        font-size: 1.1rem;
-    }
-    #pipelineList .drag-handle:active { cursor: grabbing; }
-    #pipelineList .drag-handle:focus { outline: 2px solid #007bff; outline-offset: 1px; }
-    #pipelineList .list-group-item.dragging { opacity: 0.4; }
-    /* Drop line: zero net height (negative margins) so showing it never shifts the cards. */
-    #pipelineList .pipeline-drop-indicator {
-        list-style: none;
-        height: 0;
-        margin: -2px 0;
-        border-top: 4px solid #007bff;
-        border-radius: 2px;
-        position: relative;
-        z-index: 3;
-        pointer-events: none;
-    }
-</style>
-
-<script src="/js/pipelineReorder.js"></script>
 <script>
-    const PREPROCESSING_API = "/api/v2/projects/<%= Admin %>/<%= PName %>/preprocessing";
+    const PREPROCESSING_API = "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing";
+    const escapeHtml = PipelineEditor.escapeHtml;
 
-    // Param schema per built-in step type: drives the sliders/inputs rendered for each step.
-    const STEP_TYPES = {
-        illumination_normalization: {
-            label: "Illumination Normalization",
-            fields: [
-                { key: "method", label: "Method", type: "select", options: ["clahe", "histogram_equalization"], default: "clahe" },
-                { key: "clipLimit", label: "Clip Limit", type: "range", min: 1, max: 10, step: 0.1, default: 2.0 },
-                { key: "tileGridSize", label: "Tile Grid Size", type: "range", min: 2, max: 16, step: 1, default: 8 },
-            ],
+    const editor = PipelineEditor.create({
+        api: PREPROCESSING_API,
+        kind: "pre",
+        onSelectionChange: (selected) => {
+            document.getElementById("applyAllBtn").disabled = !selected;
         },
-        resize: {
-            label: "Resize",
-            fields: [
-                { key: "width", label: "Width (px)", type: "number", min: 1, max: 8192, default: 640 },
-                { key: "height", label: "Height (px)", type: "number", min: 1, max: 8192, default: 640 },
-                { key: "keepAspectRatio", label: "Keep Aspect Ratio", type: "checkbox", default: true },
-                { key: "interpolation", label: "Interpolation", type: "select", options: ["linear", "nearest", "cubic"], default: "linear" },
-            ],
-        },
-        rotate: {
-            label: "Rotate",
-            fields: [
-                { key: "angle", label: "Angle (degrees)", type: "range", min: -180, max: 180, step: 1, default: 0 },
-                { key: "expand", label: "Expand Canvas to Fit", type: "checkbox", default: false },
-            ],
-        },
-        crop: {
-            label: "Crop",
-            fields: [
-                { key: "top", label: "Top (%)", type: "range", min: 0, max: 45, step: 1, default: 0 },
-                { key: "bottom", label: "Bottom (%)", type: "range", min: 0, max: 45, step: 1, default: 0 },
-                { key: "left", label: "Left (%)", type: "range", min: 0, max: 45, step: 1, default: 0 },
-                { key: "right", label: "Right (%)", type: "range", min: 0, max: 45, step: 1, default: 0 },
-            ],
-        },
-        pad: {
-            label: "Pad",
-            fields: [
-                { key: "top", label: "Top (px)", type: "number", min: 0, max: 2048, default: 0 },
-                { key: "bottom", label: "Bottom (px)", type: "number", min: 0, max: 2048, default: 0 },
-                { key: "left", label: "Left (px)", type: "number", min: 0, max: 2048, default: 0 },
-                { key: "right", label: "Right (px)", type: "number", min: 0, max: 2048, default: 0 },
-                { key: "mode", label: "Mode", type: "select", options: ["constant", "reflect", "replicate"], default: "constant" },
-                { key: "color", label: "Fill Color", type: "color", default: "#000000" },
-            ],
-        },
-        noise: {
-            label: "Noise",
-            fields: [
-                { key: "type", label: "Type", type: "select", options: ["gaussian", "salt_pepper"], default: "gaussian" },
-                { key: "amount", label: "Amount", type: "range", min: 0, max: 1, step: 0.01, default: 0.05 },
-            ],
-        },
-    };
-
-    let pipeline = [];
-    let customScripts = [];
-    let stepCounter = 0;
-
-    function defaultParams(type) {
-        const params = {};
-        (STEP_TYPES[type] ? STEP_TYPES[type].fields : []).forEach((f) => { params[f.key] = f.default; });
-        return params;
-    }
-
-    function fieldControlHtml(stepId, field, value) {
-        const inputId = `step-${stepId}-${field.key}`;
-        if (field.type === "select") {
-            const opts = field.options.map((o) => `<option value="${o}" ${o === value ? "selected" : ""}>${o}</option>`).join("");
-            return `<select class="form-control form-control-sm step-param" id="${inputId}" data-key="${field.key}">${opts}</select>`;
-        }
-        if (field.type === "checkbox") {
-            return `<input type="checkbox" class="step-param" id="${inputId}" data-key="${field.key}" ${value ? "checked" : ""}>`;
-        }
-        if (field.type === "range") {
-            // Slider plus a typed-value box kept in sync with it (see the step-param handler).
-            return `
-                <input type="range" class="custom-range step-param" id="${inputId}" data-key="${field.key}"
-                    min="${field.min}" max="${field.max}" step="${field.step}" value="${value}">
-                <input type="number" class="form-control form-control-sm mt-1 step-param-number" id="${inputId}-num"
-                    data-key="${field.key}" data-slider-id="${inputId}"
-                    min="${field.min}" max="${field.max}" step="${field.step}" value="${value}"
-                    aria-label="${field.label} value">`;
-        }
-        if (field.type === "color") {
-            return `<input type="color" class="step-param" id="${inputId}" data-key="${field.key}" value="${value}">`;
-        }
-        return `<input type="number" class="form-control form-control-sm step-param" id="${inputId}" data-key="${field.key}"
-            min="${field.min}" max="${field.max}" value="${value}">`;
-    }
-
-    function stepFieldsHtml(step) {
-        if (step.type === "custom") {
-            const script = customScripts.find((s) => s.id === step.scriptId);
-            const pythonPath = script && script.pythonPath ? script.pythonPath : "";
-            return `
-                <div class="text-muted small mb-1">Custom script: ${script ? script.name : step.scriptId}</div>
-                <div class="form-group mb-0">
-                    <label class="small mb-0" for="python-path-${step.id}">Python path</label>
-                    <input type="text" class="form-control form-control-sm step-python-path" id="python-path-${step.id}"
-                        data-script-id="${step.scriptId}" maxlength="1024" value="${pythonPath.replace(/"/g, "&quot;")}"
-                        placeholder="Server default (e.g. /usr/bin/python3)">
-                    <small class="form-text text-muted step-python-path-status" aria-live="polite"></small>
-                </div>`;
-        }
-        const def = STEP_TYPES[step.type];
-        if (!def) return "";
-        return def.fields.map((field) => `
-            <div class="form-group row align-items-center mb-1">
-                <label class="col-6 col-form-label col-form-label-sm mb-0">${field.label}</label>
-                <div class="col-6">${fieldControlHtml(step.id, field, step.params[field.key])}</div>
-            </div>
-        `).join("");
-    }
-
-    function stepLabel(step) {
-        if (step.type === "custom") {
-            const script = customScripts.find((s) => s.id === step.scriptId);
-            return script ? script.name : "Custom Script";
-        }
-        return STEP_TYPES[step.type] ? STEP_TYPES[step.type].label : step.type;
-    }
-
-    function renderPipeline() {
-        const list = document.getElementById("pipelineList");
-        const emptyMsg = document.getElementById("pipelineEmptyMsg");
-        list.innerHTML = "";
-
-        if (pipeline.length === 0) {
-            emptyMsg.classList.remove("d-none");
-        } else {
-            emptyMsg.classList.add("d-none");
-        }
-
-        pipeline
-            .slice()
-            .sort((a, b) => a.order - b.order)
-            .forEach((step) => {
-                const li = document.createElement("li");
-                li.className = "list-group-item";
-                // Not draggable by default: PipelineReorder turns this on only while the handle
-                // is pressed, so sliders and other inputs can be dragged without moving the card.
-                li.draggable = false;
-                li.dataset.stepId = step.id;
-                li.innerHTML = `
-                    <div class="d-flex justify-content-between align-items-start">
-                        <div class="d-flex align-items-center">
-                            <span class="mr-2 drag-handle" role="button" tabindex="0" title="Drag to reorder (or use arrow keys)"
-                                aria-label="Reorder ${stepLabel(step)}: drag, or press up/down arrow">&#9776;</span>
-                            <input type="checkbox" class="mr-2 step-enabled" data-toggle="toggle" data-onstyle="success" data-size="sm" ${step.enabled ? "checked" : ""}>
-                            <strong>${stepLabel(step)}</strong>
-                        </div>
-                        <button type="button" class="btn btn-sm btn-outline-danger remove-step-btn" style="border-radius: 0">Remove</button>
-                    </div>
-                    <div class="mt-2 step-fields">${stepFieldsHtml(step)}</div>
-                `;
-
-                li.querySelector(".step-enabled").addEventListener("change", (e) => {
-                    step.enabled = e.target.checked;
-                });
-
-                const pathInput = li.querySelector(".step-python-path");
-                if (pathInput) {
-                    pathInput.addEventListener("change", () => {
-                        saveScriptPythonPath(pathInput.dataset.scriptId, pathInput.value.trim(), li);
-                    });
-                }
-
-                li.querySelector(".remove-step-btn").addEventListener("click", () => {
-                    pipeline = pipeline.filter((s) => s.id !== step.id);
-                    renderPipeline();
-                });
-
-                li.querySelectorAll(".step-param").forEach((input) => {
-                    const key = input.dataset.key;
-                    const eventName = input.type === "checkbox" ? "change" : "input";
-                    const numberBox = li.querySelector(`#${input.id}-num`);
-                    input.addEventListener(eventName, (e) => {
-                        let value = e.target.type === "checkbox" ? e.target.checked : e.target.value;
-                        if (e.target.type === "range" || e.target.type === "number") {
-                            value = parseFloat(value);
-                            // An emptied or half-typed number box is NaN; keep the last good
-                            // value instead of saving null (which used to fail the whole job).
-                            if (Number.isNaN(value)) return;
-                            if (input.type === "range" && numberBox) numberBox.value = value;
-                        }
-                        step.params[key] = value;
-                    });
-                    if (input.type === "number") {
-                        // On commit, clamp to the field's range and show the value actually used.
-                        input.addEventListener("change", () => {
-                            const min = parseFloat(input.min);
-                            const max = parseFloat(input.max);
-                            let typed = parseFloat(input.value);
-                            if (Number.isNaN(typed)) typed = step.params[key];
-                            if (!Number.isNaN(min)) typed = Math.max(min, typed);
-                            if (!Number.isNaN(max)) typed = Math.min(max, typed);
-                            input.value = typed;
-                            step.params[key] = typed;
-                        });
-                    }
-                });
-
-                // Typed values for sliders: update the slider live while typing (when the number
-                // is in range), and clamp/snap to min/max on commit so out-of-range or empty text
-                // can never reach the saved pipeline.
-                li.querySelectorAll(".step-param-number").forEach((numberBox) => {
-                    const slider = li.querySelector(`#${numberBox.dataset.sliderId}`);
-                    const key = numberBox.dataset.key;
-                    const min = parseFloat(numberBox.min);
-                    const max = parseFloat(numberBox.max);
-
-                    numberBox.addEventListener("input", () => {
-                        const typed = parseFloat(numberBox.value);
-                        if (Number.isNaN(typed) || typed < min || typed > max) return;
-                        slider.value = typed;
-                        step.params[key] = typed;
-                    });
-                    numberBox.addEventListener("change", () => {
-                        let typed = parseFloat(numberBox.value);
-                        if (Number.isNaN(typed)) typed = parseFloat(slider.value);
-                        typed = Math.min(max, Math.max(min, typed));
-                        numberBox.value = typed;
-                        slider.value = typed;
-                        step.params[key] = typed;
-                    });
-                });
-
-                list.appendChild(li);
-            });
-
-        if (window.jQuery && jQuery.fn.bootstrapToggle) {
-            jQuery('input[data-toggle="toggle"]').bootstrapToggle();
-        }
-    }
-
-    function reorderPipeline(draggedId, targetId, position) {
-        const ordered = pipeline.slice().sort((a, b) => a.order - b.order);
-        const moved = PipelineReorder.moveItem(ordered, draggedId, targetId, position);
-        if (!moved) return;
-        moved.forEach((s, i) => { s.order = i; });
-        pipeline = moved;
-        renderPipeline();
-        // Keep keyboard focus on the moved step's handle so arrow keys can keep moving it.
-        const handle = document.querySelector(`#pipelineList [data-step-id="${CSS.escape(draggedId)}"] .drag-handle`);
-        if (handle && document.activeElement === document.body) handle.focus();
-    }
-
-    function addStep(type) {
-        stepCounter += 1;
-        pipeline.push({
-            id: `new-${Date.now()}-${stepCounter}`,
-            type: type,
-            enabled: true,
-            order: pipeline.length,
-            params: defaultParams(type),
-        });
-        renderPipeline();
-    }
-
-    function addCustomStep(scriptId) {
-        stepCounter += 1;
-        pipeline.push({
-            id: `new-${Date.now()}-${stepCounter}`,
-            type: "custom",
-            scriptId: scriptId,
-            enabled: true,
-            order: pipeline.length,
-            params: {},
-        });
-        renderPipeline();
-    }
-
-    // The interpreter belongs to the script, so steps that share a script share its path;
-    // saving one re-renders the rest with the stored value.
-    async function saveScriptPythonPath(scriptId, pythonPath, li) {
-        const script = customScripts.find((s) => s.id === scriptId);
-        if (!script) return;
-        const statusEl = li.querySelector(".step-python-path-status");
-        statusEl.textContent = "Saving...";
-
-        try {
-            const res = await fetch(`${PREPROCESSING_API}/scripts/${encodeURIComponent(scriptId)}/python-path`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ pythonPath }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || "Failed to save Python path");
-            script.pythonPath = data.pythonPath;
-            renderPipeline();
-        } catch (err) {
-            statusEl.textContent = "";
-            alert("Could not save Python path.\nReason: " + err.message);
-            const input = li.querySelector(".step-python-path");
-            input.value = script.pythonPath || "";
-        }
-    }
-
-    function renderCustomScriptOptions() {
-        const select = document.getElementById("customScriptSelect");
-        const addBtn = document.getElementById("addCustomStepBtn");
-        if (customScripts.length === 0) {
-            select.innerHTML = '<option value="" disabled selected>No custom scripts uploaded</option>';
-            addBtn.disabled = true;
-            return;
-        }
-        select.innerHTML = customScripts.map((s) => `<option value="${s.id}">${s.name}</option>`).join("");
-        addBtn.disabled = false;
-    }
-
-    function serializePipeline() {
-        return pipeline
-            .slice()
-            .sort((a, b) => a.order - b.order)
-            .map((step, index) => ({
-                id: step.id.startsWith("new-") ? undefined : step.id,
-                type: step.type,
-                scriptId: step.type === "custom" ? step.scriptId : undefined,
-                enabled: step.enabled,
-                order: index,
-                params: step.params,
-            }));
-    }
-
-    async function loadPipeline() {
-        try {
-            const res = await fetch(PREPROCESSING_API);
-            if (!res.ok) throw new Error(`Failed to load pipeline (status ${res.status})`);
-            const data = await res.json();
-            if (!data.success) throw new Error(data.error || "Failed to load pipeline");
-
-            pipeline = (data.pipeline || []).map((step) => ({
-                id: step.id,
-                type: step.type,
-                scriptId: step.scriptId,
-                enabled: !!step.enabled,
-                order: step.order,
-                params: Object.assign(defaultParams(step.type), step.params || {}),
-            }));
-            customScripts = data.customScripts || [];
-            renderCustomScriptOptions();
-            renderPipeline();
-        } catch (err) {
-            const errBox = document.getElementById("preprocessingLoadError");
-            errBox.classList.remove("d-none");
-            errBox.textContent = "Could not load the saved pipeline (starting from an empty pipeline). " + err.message;
-            renderPipeline();
-        }
-    }
-
-    // Saves the pipeline exactly as shown and reloads the server's normalized copy.
-    async function persistPipeline() {
-        const res = await fetch(PREPROCESSING_API, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ pipeline: serializePipeline() }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || "Failed to save pipeline");
-        await loadPipeline();
-    }
-
-    async function savePipeline() {
-        const status = document.getElementById("pipelineStatus");
-        status.textContent = "Saving...";
-        try {
-            await persistPipeline();
-            status.textContent = "Pipeline saved.";
-        } catch (err) {
-            status.textContent = "";
-            alert("Could not save pipeline.\nReason: " + err.message);
-        }
-    }
+    });
 
     function showJobProgress(job) {
         const wrap = document.getElementById("jobProgressWrap");
@@ -579,7 +114,12 @@
     }
 
     async function applyToAll() {
-        if (!confirm("Apply this pipeline to every image in the project? This may take a while.")) return;
+        const selected = editor.selectedPipeline();
+        if (!selected) {
+            alert("Create or select a pre-processing pipeline first.");
+            return;
+        }
+        if (!confirm(`Apply the pipeline "${selected.name}" to every image in the project? This may take a while.`)) return;
         const status = document.getElementById("pipelineStatus");
         const btn = document.getElementById("applyAllBtn");
         btn.disabled = true;
@@ -588,16 +128,16 @@
             // The server runs the saved pipeline, so save first: otherwise slider edits made
             // since the last Save were silently ignored (a new rotate/crop/pad step ran with
             // its all-zero defaults and left every image unchanged).
-            await persistPipeline();
+            await editor.save();
             status.textContent = "Starting pre-processing job...";
             const res = await fetch(`${PREPROCESSING_API}/apply`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: document.getElementById("batchNameInput").value }),
+                body: JSON.stringify({ pipelineId: selected.id, name: document.getElementById("batchNameInput").value }),
             });
             const data = await res.json();
             if (!res.ok || !data.success) throw new Error(data.error || "Failed to apply pipeline");
-            status.textContent = `Pipeline job started (job ${data.jobId}).`;
+            status.textContent = `Pipeline "${selected.name}" started (job ${data.jobId}).`;
             document.getElementById("batchNameInput").value = "";
             showJobProgress({ state: "running", total: 0, processed: 0, skipped: 0 });
             await pollJob(data.jobId);
@@ -608,43 +148,7 @@
         }
     }
 
-    async function uploadCustomScript() {
-        const fileInput = document.getElementById("customScriptUpload");
-        const file = fileInput.files[0];
-        const progress = document.getElementById("uploadProgress");
-        if (!file) {
-            alert("Choose a .py file to upload first.");
-            return;
-        }
-        const formData = new FormData();
-        formData.append("script", file);
-
-        progress.textContent = "Uploading...";
-        try {
-            const res = await fetch(`${PREPROCESSING_API}/scripts`, { method: "POST", body: formData });
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error(data.error || "Failed to upload script");
-            customScripts.push(data.script);
-            renderCustomScriptOptions();
-            fileInput.value = "";
-            progress.textContent = "Uploaded " + data.script.name;
-        } catch (err) {
-            progress.textContent = "";
-            alert("Could not upload custom script.\nReason: " + err.message);
-        }
-    }
-
-    document.getElementById("addStepBtn").addEventListener("click", () => {
-        addStep(document.getElementById("stepTypeSelect").value);
-    });
-    document.getElementById("addCustomStepBtn").addEventListener("click", () => {
-        const scriptId = document.getElementById("customScriptSelect").value;
-        if (scriptId) addCustomStep(scriptId);
-    });
-    document.getElementById("uploadScriptBtn").addEventListener("click", uploadCustomScript);
-    document.getElementById("savePipelineBtn").addEventListener("click", savePipeline);
     document.getElementById("applyAllBtn").addEventListener("click", applyToAll);
-
 
     // ---- Processed batches -------------------------------------------------------------
 
@@ -652,13 +156,10 @@
         return `${PREPROCESSING_API}/batches/${encodeURIComponent(jobId)}/images/${encodeURIComponent(name)}`;
     }
 
-    function escapeHtml(text) {
-        return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-    }
-
     function batchLabel(b) {
         const when = b.finishedAt ? new Date(b.finishedAt).toLocaleString() : b.jobId;
-        return `${b.name || when} - ${b.steps.join(" > ") || "no steps"} (${b.processed} images)`;
+        const source = b.pipelineName ? `[${b.pipelineName}] ` : "";
+        return `${source}${b.name || when} - ${b.steps.join(" > ") || "no steps"} (${b.processed} images)`;
     }
 
     async function showBatch(batch) {
@@ -672,7 +173,8 @@
             return;
         }
         document.getElementById("renameBatchInput").value = batch.name || "";
-        info.textContent = `${batch.processed} image(s) processed with: ${batch.steps.join(" > ") || "no steps"}` +
+        info.textContent = (batch.pipelineName ? `Pipeline "${batch.pipelineName}": ` : "") +
+            `${batch.processed} image(s) processed with: ${batch.steps.join(" > ") || "no steps"}` +
             (batch.hasTransforms ? "" : ". This batch predates label remapping and cannot be used for training.");
         try {
             const res = await fetch(`${PREPROCESSING_API}/batches/${encodeURIComponent(batch.jobId)}/images`);
@@ -746,11 +248,6 @@
     });
 
     document.addEventListener("DOMContentLoaded", () => {
-        PipelineReorder.attach(document.getElementById("pipelineList"), {
-            handleSelector: ".drag-handle",
-            onReorder: reorderPipeline,
-        });
-        loadPipeline();
         loadBatches();
     });
 </script>

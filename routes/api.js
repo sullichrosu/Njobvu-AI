@@ -78,6 +78,12 @@ const { mapAnnotationsCsv, getAnnotationsCsvTemplate } = require("./api/v2/mapAn
 const {
     getPreprocessingPipeline,
     savePreprocessingPipeline,
+    listPipelines,
+    createPipeline,
+    getPipelineDetail,
+    updatePipeline,
+    savePipelineSteps,
+    deletePipeline,
     uploadCustomScript,
     deleteCustomScript,
     setCustomScriptPythonPath,
@@ -219,6 +225,12 @@ api.get("/api/v2/projects/:admin/:projectName/images/:imageName", getProjectImag
 // PRE-PROCESSING ROUTES (pipeline CRUD + custom scripts + apply-to-all-images job)
 api.get("/api/v2/projects/preprocessing/example-script", downloadExampleScript);
 api.get("/api/v2/projects/:admin/:projectName/preprocessing", getPreprocessingPipeline);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/pipelines", listPipelines);
+api.post("/api/v2/projects/:admin/:projectName/preprocessing/pipelines", createPipeline);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", getPipelineDetail);
+api.patch("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", updatePipeline);
+api.put("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId/steps", savePipelineSteps);
+api.delete("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", deletePipeline);
 api.put("/api/v2/projects/:admin/:projectName/preprocessing", savePreprocessingPipeline);
 api.post("/api/v2/projects/:admin/:projectName/preprocessing/scripts", uploadCustomScript);
 api.put("/api/v2/projects/:admin/:projectName/preprocessing/scripts/:scriptId/python-path", setCustomScriptPythonPath);

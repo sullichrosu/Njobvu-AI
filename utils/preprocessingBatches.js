@@ -48,9 +48,13 @@ function listBatches(projectPath) {
         if (!status || status.state !== "completed" || !dir || !fs.existsSync(dir)) continue;
 
         const manifest = readJson(path.join(jobsDir, `${jobId}-manifest.json`)) || {};
+        const meta = readJson(metaPath(projectPath, jobId)) || {};
         batches.push({
             jobId,
-            name: (readJson(metaPath(projectPath, jobId)) || {}).name || "",
+            name: meta.name || "",
+            // Which saved pipeline made this batch (null for batches from before named pipelines).
+            pipelineId: meta.pipelineId || null,
+            pipelineName: meta.pipelineName || null,
             startedAt: status.startedAt || null,
             finishedAt: status.finishedAt || null,
             processed: status.processed || 0,
@@ -126,7 +130,9 @@ function loadBatch(projectPath, jobId) {
     const dir = batchDir(projectPath, jobId);
     if (!dir) return null;
     const transforms = readJson(path.join(dir, TRANSFORMS_FILE));
-    return transforms ? { dir, transforms } : null;
+    if (!transforms) return null;
+    const meta = readJson(metaPath(projectPath, jobId)) || {};
+    return { dir, transforms, pipelineId: meta.pipelineId || null, pipelineName: meta.pipelineName || null };
 }
 
 function applyMatrix(m, x, y) {
@@ -289,6 +295,8 @@ function listPostprocessJobs(projectPath, run) {
         jobs.push({
             jobId,
             name: meta.name || "",
+            pipelineId: meta.pipelineId || null,
+            pipelineName: meta.pipelineName || null,
             state: status.state || "unknown",
             total: status.total || 0,
             processed: status.processed || 0,

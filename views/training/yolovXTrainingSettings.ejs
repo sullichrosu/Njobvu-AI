@@ -461,12 +461,20 @@
 						.then(function (res) { return res.json(); })
 						.then(function (data) {
 							if (!data.success) return;
+							// Grouped by the pre-processing pipeline that produced each batch.
+							var groups = {};
 							data.batches.filter(function (b) { return b.hasTransforms; }).forEach(function (b) {
+								var label = b.pipelineName ? "Pipeline: " + b.pipelineName : "Earlier batches";
+								if (!groups[label]) {
+									groups[label] = document.createElement("optgroup");
+									groups[label].label = label;
+									select.appendChild(groups[label]);
+								}
 								var option = document.createElement("option");
 								option.value = b.jobId;
 								option.textContent = (b.name || new Date(b.finishedAt || Number(b.jobId)).toLocaleString()) +
 									" - " + (b.steps.join(" > ") || "no steps") + " (" + b.processed + " images)";
-								select.appendChild(option);
+								groups[label].appendChild(option);
 							});
 						})
 						.catch(function () { /* the selector just stays on "Original images" */ });

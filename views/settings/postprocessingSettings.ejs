@@ -1,0 +1,26 @@
+<%- include('../includes/header') %>
+<%- include('../includes/inferenceNav', { activePage }) %>
+
+<div class="container pb-5">
+    <div class="row">
+        <div class="col-md-12">
+            <h1>Post-processing</h1>
+            <p>
+                Build named post-processing pipelines for inference output. They use the same steps as
+                pre-processing (built-in steps or your own custom scripts). To run one, open the
+                <a href="/inference?IDX=<%= IDX %>">inference runs</a> page and click <strong>Post-process</strong>
+                on a finished run, then pick the pipeline.
+            </p>
+            <hr>
+        </div>
+    </div>
+
+    <%- include('../includes/pipelineEditor', { kind: 'post' }) %>
+</div>
+
+<script>
+    const POSTPROCESSING_EDITOR = PipelineEditor.create({
+        api: "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing",
+        kind: "post",
+    });
+</script>

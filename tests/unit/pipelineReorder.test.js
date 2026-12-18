@@ -381,28 +381,46 @@ describe('PipelineReorder.attach — detach', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Template wiring: guards against the pipeline view drifting back to whole-card dragging.
+// Template wiring: guards against the pipeline editor drifting back to whole-card dragging.
+// The editor (markup + script) is shared by the Pre-processing and Post-processing pages.
 // ---------------------------------------------------------------------------------------------
-describe('preprocessingSettings.ejs uses PipelineReorder', () => {
+describe('pipeline editor uses PipelineReorder', () => {
     const fs = require('fs');
     const path = require('path');
-    const view = fs.readFileSync(
-        path.join(__dirname, '..', '..', 'views', 'settings', 'preprocessingSettings.ejs'), 'utf8');
+    const root = path.join(__dirname, '..', '..');
+    const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
+    const partial = read('views', 'includes', 'pipelineEditor.ejs');
+    const editor = read('public', 'js', 'pipelineEditor.js');
 
-    it('loads the reorder script and attaches it to the pipeline list with the handle selector', () => {
-        expect(view).toContain('<script src="/js/pipelineReorder.js"></script>');
-        expect(view).toMatch(/PipelineReorder\.attach\(document\.getElementById\("pipelineList"\)/);
-        expect(view).toMatch(/handleSelector:\s*"\.drag-handle"/);
-        expect(view).toMatch(/class="[^"]*\bdrag-handle\b/);
+    it('loads the reorder script before the editor and styles the drop line', () => {
+        const reorderTag = partial.indexOf('<script src="/js/pipelineReorder.js"></script>');
+        const editorTag = partial.indexOf('<script src="/js/pipelineEditor.js"></script>');
+        expect(reorderTag).toBeGreaterThan(-1);
+        expect(editorTag).toBeGreaterThan(reorderTag);
+        expect(partial).toContain('.pipeline-drop-indicator');
+    });
+
+    it('attaches reordering to the list with the handle selector', () => {
+        expect(editor).toMatch(/PipelineReorder\.attach\(\$\("pipelineList"\),\s*\{\s*handleSelector:\s*"\.drag-handle"/);
+        expect(editor).toMatch(/class="[^"]*\bdrag-handle\b/);
     });
 
     it('never makes whole cards draggable or binds per-card drag listeners', () => {
-        expect(view).not.toMatch(/\.draggable\s*=\s*true/);
-        expect(view).not.toMatch(/li\.addEventListener\("drag(start|over)"/);
-        expect(view).not.toMatch(/li\.addEventListener\("drop"/);
+        for (const src of [editor, partial]) {
+            expect(src).not.toMatch(/\.draggable\s*=\s*true/);
+            expect(src).not.toMatch(/li\.addEventListener\("drag(start|over)"/);
+            expect(src).not.toMatch(/li\.addEventListener\("drop"/);
+        }
     });
 
-    it('styles the drop indicator line', () => {
-        expect(view).toContain('.pipeline-drop-indicator');
+    it('both settings pages render the shared editor instead of their own copy', () => {
+        const pre = read('views', 'settings', 'preprocessingSettings.ejs');
+        const post = read('views', 'settings', 'postprocessingSettings.ejs');
+        expect(pre).toMatch(/include\('\.\.\/includes\/pipelineEditor', \{ kind: 'pre'/);
+        expect(post).toMatch(/include\('\.\.\/includes\/pipelineEditor', \{ kind: 'post'/);
+        for (const page of [pre, post]) {
+            expect(page).not.toContain('id="pipelineList"');
+            expect(page).not.toContain('const STEP_TYPES');
+        }
     });
 });

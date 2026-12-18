@@ -6,8 +6,29 @@ jest.mock('../../utils/config', () => ({
     default_python_path: '/usr/bin/python3',
 }));
 
+// Named pipelines: one pre ("Default", as migrated) and one post pipeline. The real
+// SQLite-backed CRUD/migration is covered in tests/integration/preprocessingPipelines.test.js.
+const MOCK_PIPELINES = [
+    { PipelineId: 'pre-1', Name: 'Default', Kind: 'pre', CreatedAt: '2026-01-01T00:00:00.000Z', UpdatedAt: '2026-01-01T00:00:00.000Z' },
+    { PipelineId: 'post-1', Name: 'Sharpen', Kind: 'post', CreatedAt: '2026-01-02T00:00:00.000Z', UpdatedAt: '2026-01-02T00:00:00.000Z' },
+];
+
 jest.mock('../../queries/queries', () => ({
     project: {
+        ensurePipelineSchema: jest.fn().mockResolvedValue({ migratedPipelineId: null, migratedSteps: 0 }),
+        listPipelines: jest.fn(async (projectPath, kind) => ({
+            success: true,
+            rows: MOCK_PIPELINES.filter((p) => !kind || p.Kind === kind),
+        })),
+        getPipelineById: jest.fn(async (projectPath, id) => ({
+            success: true,
+            row: MOCK_PIPELINES.find((p) => p.PipelineId === id),
+        })),
+        findPipelineByName: jest.fn().mockResolvedValue({ success: true, row: undefined }),
+        createPipeline: jest.fn().mockResolvedValue({ success: true }),
+        renamePipeline: jest.fn().mockResolvedValue({ success: true }),
+        deletePipeline: jest.fn().mockResolvedValue({ success: true }),
+        getForeignStepIds: jest.fn().mockResolvedValue({ success: true, rows: [] }),
         getPipeline: jest.fn().mockResolvedValue({ success: true, rows: [] }),
         replacePipeline: jest.fn().mockResolvedValue({ success: true }),
         getCustomScripts: jest.fn().mockResolvedValue({ success: true, rows: [] }),
@@ -335,6 +356,7 @@ describe('Pre-processing Pipeline Routes', () => {
             expect(res.body.success).toBe(true);
             expect(queries.project.replacePipeline).toHaveBeenCalledWith(
                 expect.stringContaining('testuser-test-project'),
+                'pre-1',
                 [
                     expect.objectContaining({ type: 'resize', enabled: true, order: 0, scriptId: null }),
                     expect.objectContaining({ type: 'rotate', enabled: false, order: 1, scriptId: null }),
@@ -356,6 +378,7 @@ describe('Pre-processing Pipeline Routes', () => {
             expect(res.statusCode).toBe(200);
             expect(queries.project.replacePipeline).toHaveBeenCalledWith(
                 expect.any(String),
+                'pre-1',
                 [expect.objectContaining({ type: 'custom', scriptId: 'c1' })],
             );
         });
@@ -754,7 +777,7 @@ describe('Pre-processing Pipeline Routes', () => {
             const res = await request(app)
                 .post(`${runsBase}/run-done/apply`)
                 .set('Cookie', cookie)
-                .send({ name: 'sharpened' });
+                .send({ pipelineId: 'post-1', name: 'sharpened' });
 
             expect(res.statusCode).toBe(200);
             const { jobId } = res.body;
@@ -778,7 +801,10 @@ describe('Pre-processing Pipeline Routes', () => {
             const list = await request(app).get(`${runsBase}/run-done/postprocessed`).set('Cookie', cookie);
             expect(list.statusCode).toBe(200);
             expect(list.body.jobs).toEqual([
-                expect.objectContaining({ jobId, name: 'sharpened', state: 'completed', processed: 2, steps: ['resize'] }),
+                expect.objectContaining({
+                    jobId, name: 'sharpened', state: 'completed', processed: 2, steps: ['resize'],
+                    pipelineId: 'post-1', pipelineName: 'Sharpen',
+                }),
             ]);
 
             const images = await request(app).get(`${runsBase}/run-done/postprocessed/${jobId}/images`).set('Cookie', cookie);
@@ -800,7 +826,7 @@ describe('Pre-processing Pipeline Routes', () => {
             queries.project.getPipeline.mockResolvedValueOnce(resizeStep);
             execFile.mockImplementationOnce(() => {});
 
-            const res = await request(app).post(`${runsBase}/run-legacy/apply`).set('Cookie', cookie);
+            const res = await request(app).post(`${runsBase}/run-legacy/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             expect(res.statusCode).toBe(200);
             const args = execFile.mock.calls[0][1];
             expect(args[args.indexOf('--images') + 1]).toBe(path.join(logsDir, 'run-legacy'));
@@ -816,7 +842,7 @@ describe('Pre-processing Pipeline Routes', () => {
             queries.project.getPipeline.mockResolvedValueOnce(resizeStep);
             execFile.mockImplementationOnce((cmd, args, cb) => cb(new Error('exit 1'), '', 'cv2.error: bad image'));
 
-            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie);
+            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             const status = await request(app)
                 .get(`/api/v2/projects/testuser/test-project/preprocessing/jobs/${res.body.jobId}`)
                 .set('Cookie', cookie);
@@ -827,11 +853,11 @@ describe('Pre-processing Pipeline Routes', () => {
         it('refuses runs that have not finished, have no images, or do not exist', async () => {
             queries.project.getPipeline.mockResolvedValue(resizeStep);
 
-            const busy = await request(app).post(`${runsBase}/run-busy/apply`).set('Cookie', cookie);
+            const busy = await request(app).post(`${runsBase}/run-busy/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             expect(busy.statusCode).toBe(409);
-            const empty = await request(app).post(`${runsBase}/run-empty/apply`).set('Cookie', cookie);
+            const empty = await request(app).post(`${runsBase}/run-empty/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             expect(empty.statusCode).toBe(400);
-            const missing = await request(app).post(`${runsBase}/nope/apply`).set('Cookie', cookie);
+            const missing = await request(app).post(`${runsBase}/nope/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             expect(missing.statusCode).toBe(404);
             expect(execFile).not.toHaveBeenCalled();
 
@@ -843,7 +869,7 @@ describe('Pre-processing Pipeline Routes', () => {
                 success: true,
                 rows: [{ StepId: 's1', StepType: 'resize', ScriptId: null, Enabled: 0, StepOrder: 0, Params: '{}' }],
             });
-            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie);
+            const res = await request(app).post(`${runsBase}/run-done/apply`).set('Cookie', cookie).send({ pipelineId: 'post-1' });
             expect(res.statusCode).toBe(400);
             expect(res.body.error).toMatch(/no enabled steps/);
             expect(execFile).not.toHaveBeenCalled();
@@ -913,7 +939,7 @@ describe('Pre-processing Pipeline Routes', () => {
                     .send(browserBody);
 
                 expect(res.statusCode).toBe(200);
-                const [, steps] = queries.project.replacePipeline.mock.calls[0];
+                const [, , steps] = queries.project.replacePipeline.mock.calls[0];
                 expect(steps[0].params).toEqual(EXPECTED[type]);
             });
 
