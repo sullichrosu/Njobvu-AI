@@ -1,0 +1,114 @@
+<%#
+  Shared pipeline editor markup (behaviour: public/js/pipelineEditor.js).
+  Locals:
+    kind            "pre" | "post"
+    actionsPartial  optional include path (relative to this file) rendered under the Save button
+%>
+<% const editorKindLabel = kind === 'post' ? 'post-processing' : 'pre-processing'; %>
+<style>
+    #pipelineList .drag-handle {
+        cursor: grab;
+        user-select: none;
+        padding: 0 0.25rem;
+        line-height: 1;
+        font-size: 1.1rem;
+    }
+    #pipelineList .drag-handle:active { cursor: grabbing; }
+    #pipelineList .drag-handle:focus { outline: 2px solid #007bff; outline-offset: 1px; }
+    #pipelineList .list-group-item.dragging { opacity: 0.4; }
+    /* Drop line: zero net height (negative margins) so showing it never shifts the cards. */
+    #pipelineList .pipeline-drop-indicator {
+        list-style: none;
+        height: 0;
+        margin: -2px 0;
+        border-top: 4px solid #007bff;
+        border-radius: 2px;
+        position: relative;
+        z-index: 3;
+        pointer-events: none;
+    }
+</style>
+
+<div id="pipelineLoadError" class="alert alert-danger d-none"></div>
+
+<div class="row" data-pipeline-kind="<%= kind %>">
+    <div class="col-md-4">
+        <div class="card mb-4">
+            <div class="card-header bg-dark text-white">Add a Step</div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label for="stepTypeSelect">Built-in options</label>
+                    <select id="stepTypeSelect" class="form-control">
+                        <option value="illumination_normalization">Illumination Normalization</option>
+                        <option value="resize">Resize</option>
+                        <option value="rotate">Rotate</option>
+                        <option value="crop">Crop</option>
+                        <option value="pad">Pad</option>
+                        <option value="noise">Noise</option>
+                    </select>
+                </div>
+                <button type="button" class="btn btn-primary btn-block" id="addStepBtn" style="border-radius: 0">Add Step</button>
+
+                <hr>
+
+                <div class="form-group">
+                    <label for="customScriptSelect">Custom scripts</label>
+                    <select id="customScriptSelect" class="form-control">
+                        <option value="" disabled selected>No custom scripts uploaded</option>
+                    </select>
+                </div>
+                <button type="button" class="btn btn-primary btn-block mb-3" id="addCustomStepBtn" style="border-radius: 0" disabled>Add Custom Step</button>
+
+                <div class="form-group">
+                    <label for="customScriptUpload">Upload custom pipeline script (.py)</label>
+                    <input type="file" id="customScriptUpload" class="form-control-file" accept=".py">
+                </div>
+                <button type="button" class="btn btn-outline-dark btn-block" id="uploadScriptBtn" style="border-radius: 0">Upload Script</button>
+                <a class="btn btn-link btn-sm btn-block" id="downloadExampleScriptLink"
+                    href="/api/v2/projects/preprocessing/example-script" download="example_custom_script.py">
+                    Download example script
+                </a>
+                <label id="uploadProgress" class="mt-2 text-info d-block" aria-live="polite" aria-atomic="true"></label>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-8">
+        <div class="card mb-4">
+            <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                <span>Pipeline</span>
+                <span class="text-muted" style="font-size: 0.8rem;">Drag the &#9776; handle to reorder</span>
+            </div>
+            <div class="card-body">
+                <div class="form-inline mb-3">
+                    <label for="pipelineSelect" class="mr-2">Saved <%= editorKindLabel %> pipeline</label>
+                    <select id="pipelineSelect" class="form-control mr-2 mb-1" style="min-width: 16rem;"></select>
+                    <div class="btn-group mb-1" role="group" aria-label="Manage pipelines">
+                        <button type="button" class="btn btn-outline-primary" id="newPipelineBtn" style="border-radius: 0">New</button>
+                        <button type="button" class="btn btn-outline-dark" id="renamePipelineBtn" style="border-radius: 0">Rename</button>
+                        <button type="button" class="btn btn-outline-dark" id="duplicatePipelineBtn" style="border-radius: 0">Duplicate</button>
+                        <button type="button" class="btn btn-outline-danger" id="deletePipelineBtn" style="border-radius: 0">Delete</button>
+                    </div>
+                </div>
+                <p id="pipelineNoneMsg" class="text-muted d-none">
+                    No <%= editorKindLabel %> pipelines yet. Click <strong>New</strong> to create one.
+                </p>
+
+                <ul id="pipelineList" class="list-group mb-3"></ul>
+                <p id="pipelineEmptyMsg" class="text-muted d-none">No steps in this pipeline yet. Add one from the left panel.</p>
+
+                <div class="d-flex flex-wrap">
+                    <button type="button" class="btn btn-success mr-2 mb-2" id="savePipelineBtn" style="border-radius: 0">Save Pipeline</button>
+                </div>
+                <% if (locals.actionsPartial) { %>
+                    <%- include(actionsPartial) %>
+                <% } %>
+                <label id="pipelineStatus" class="mt-2 d-block" aria-live="polite" aria-atomic="true"></label>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/js/paging.js"></script>
+<script src="/js/pipelineReorder.js"></script>
+<script src="/js/pipelineEditor.js"></script>

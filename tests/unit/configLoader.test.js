@@ -1,12 +1,27 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 describe('utils/config - Environment & File Configuration Loader', () => {
     const originalEnv = process.env;
+    let tempDirs = [];
 
     beforeEach(() => {
         jest.resetModules();
         process.env = { ...originalEnv };
+        delete process.env.DEFAULT_PYTHON_PATH;
+        delete process.env.CONFIG_DEFAULT_PYTHON_PATH;
+        delete process.env.DEFAULT_PYTHON_VENV_PATH;
+        delete process.env.CONFIG_DEFAULT_PYTHON_VENV_PATH;
+        delete process.env.VIRTUAL_ENV;
+        delete process.env.CONFIG_JSON;
+    });
+
+    afterEach(() => {
+        for (const dir of tempDirs) {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+        tempDirs = [];
     });
 
     afterAll(() => {
@@ -77,5 +92,58 @@ describe('utils/config - Environment & File Configuration Loader', () => {
         const loaded = config.loadConfig();
 
         expect(loaded.feature_flag).toBe('enabled');
+    });
+
+    it('should use active VIRTUAL_ENV python when DEFAULT_PYTHON_PATH is not explicitly set', () => {
+        const venvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'njobvu-venv-'));
+        tempDirs.push(venvDir);
+        const binDir = path.join(venvDir, 'bin');
+        fs.mkdirSync(binDir, { recursive: true });
+        const venvPython = path.join(binDir, 'python3');
+        fs.writeFileSync(venvPython, '#!/bin/sh\n', { mode: 0o755 });
+
+        process.env.VIRTUAL_ENV = venvDir;
+
+        const config = require('../../utils/config');
+        const loaded = config.loadConfig();
+
+        expect(loaded.default_python_path).toBe(venvPython);
+    });
+
+    it('should use DEFAULT_PYTHON_VENV_PATH over VIRTUAL_ENV when configured', () => {
+        const activeVenvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'njobvu-active-venv-'));
+        const configuredVenvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'njobvu-cfg-venv-'));
+        tempDirs.push(activeVenvDir, configuredVenvDir);
+
+        fs.mkdirSync(path.join(activeVenvDir, 'bin'), { recursive: true });
+        fs.writeFileSync(path.join(activeVenvDir, 'bin', 'python3'), '#!/bin/sh\n', { mode: 0o755 });
+
+        fs.mkdirSync(path.join(configuredVenvDir, 'bin'), { recursive: true });
+        const configuredPython = path.join(configuredVenvDir, 'bin', 'python');
+        fs.writeFileSync(configuredPython, '#!/bin/sh\n', { mode: 0o755 });
+
+        process.env.VIRTUAL_ENV = activeVenvDir;
+        process.env.DEFAULT_PYTHON_VENV_PATH = configuredVenvDir;
+
+        const config = require('../../utils/config');
+        const loaded = config.loadConfig();
+
+        expect(loaded.default_python_path).toBe(configuredPython);
+    });
+
+    it('should respect explicit DEFAULT_PYTHON_PATH over VIRTUAL_ENV and DEFAULT_PYTHON_VENV_PATH', () => {
+        const venvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'njobvu-explicit-venv-'));
+        tempDirs.push(venvDir);
+        fs.mkdirSync(path.join(venvDir, 'bin'), { recursive: true });
+        fs.writeFileSync(path.join(venvDir, 'bin', 'python3'), '#!/bin/sh\n', { mode: 0o755 });
+
+        process.env.VIRTUAL_ENV = venvDir;
+        process.env.DEFAULT_PYTHON_VENV_PATH = venvDir;
+        process.env.DEFAULT_PYTHON_PATH = '/explicit/python3';
+
+        const config = require('../../utils/config');
+        const loaded = config.loadConfig();
+
+        expect(loaded.default_python_path).toBe('/explicit/python3');
     });
 });
