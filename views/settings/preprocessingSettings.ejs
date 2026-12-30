@@ -1,0 +1,276 @@
+<%- include('../includes/header') %>
+<%- include('../includes/processingNav', { activePage }) %>
+
+<div class="container pb-5">
+    <div class="row">
+        <div class="col-md-12">
+            <h1>Pre-processing</h1>
+            <p>
+                Build named pre-processing pipelines that run against project images. Pick a pipeline from the
+                dropdown (or create one), add built-in steps or your own custom script, drag to reorder, and toggle
+                steps on or off without removing them. Each apply is kept as a batch you can train on.
+            </p>
+            <hr>
+        </div>
+    </div>
+
+    <%- include('../includes/pipelineEditor', { kind: 'pre', actionsPartial: 'preprocessingApplyActions' }) %>
+
+    <div class="row">
+        <div class="col-md-12">
+            <div class="card mb-4">
+                <div class="card-header bg-dark text-white">Processed Batches</div>
+                <div class="card-body">
+                    <p class="text-muted mb-2">
+                        Every time you apply a pipeline the result is kept as a batch. Pick one to compare it with the
+                        original images; you can train on a batch from the training page.
+                    </p>
+                    <div class="form-inline mb-3">
+                        <label for="batchSelect" class="mr-2">Batch</label>
+                        <select id="batchSelect" class="form-control mr-2" style="min-width: 22rem;"></select>
+                        <button type="button" class="btn btn-outline-dark" id="refreshBatchesBtn" style="border-radius: 0">Refresh</button>
+                    </div>
+                    <form id="renameBatchForm" class="form-inline mb-2 d-none">
+                        <label for="renameBatchInput" class="mr-2">Name</label>
+                        <input type="text" id="renameBatchInput" class="form-control mr-2" maxlength="100"
+                            placeholder="Give this batch a name" style="min-width: 22rem;">
+                        <button type="submit" class="btn btn-outline-dark" style="border-radius: 0">Save Name</button>
+                    </form>
+                    <small id="batchInfo" class="form-text text-muted mb-3" aria-live="polite"></small>
+                    <p id="batchEmptyMsg" class="text-muted d-none">No processed batches yet. Apply the pipeline to create one.</p>
+                    <div id="batchPagerTop" class="d-flex justify-content-center align-items-center mb-2"></div>
+                    <div id="batchGrid" class="row"></div>
+                    <div id="batchPagerBottom" class="d-flex justify-content-center align-items-center mb-3"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const PREPROCESSING_API = "/api/v2/projects/<%= encodeURIComponent(Admin) %>/<%= encodeURIComponent(PName) %>/preprocessing";
+    const escapeHtml = PipelineEditor.escapeHtml;
+
+    const editor = PipelineEditor.create({
+        api: PREPROCESSING_API,
+        kind: "pre",
+        onSelectionChange: (selected) => {
+            document.getElementById("applyAllBtn").disabled = !selected;
+        },
+    });
+
+    function showJobProgress(job) {
+        const wrap = document.getElementById("jobProgressWrap");
+        const bar = document.getElementById("jobProgressBar");
+        const text = document.getElementById("jobProgressText");
+        const percent = job.total > 0
+            ? Math.min(100, Math.round(((job.processed + (job.skipped || 0)) / job.total) * 100))
+            : (job.state === "completed" ? 100 : 0);
+
+        wrap.classList.remove("d-none");
+        bar.style.width = percent + "%";
+        bar.setAttribute("aria-valuenow", percent);
+        bar.textContent = percent + "%";
+        bar.classList.toggle("progress-bar-animated", job.state === "running");
+        bar.classList.toggle("progress-bar-striped", job.state === "running");
+        bar.classList.toggle("bg-success", job.state === "completed");
+        bar.classList.toggle("bg-danger", job.state === "failed");
+
+        if (job.state === "failed") {
+            text.textContent = "Pre-processing failed" + (job.error ? ": " + job.error : ".");
+        } else if (job.state === "completed") {
+            text.textContent = `Done: ${job.processed} of ${job.total} image(s) processed` +
+                (job.skipped ? `, ${job.skipped} skipped.` : ".");
+        } else {
+            text.textContent = `Processing ${job.processed} of ${job.total} image(s)...`;
+        }
+    }
+
+    async function pollJob(jobId) {
+        const status = document.getElementById("pipelineStatus");
+        const btn = document.getElementById("applyAllBtn");
+        try {
+            for (;;) {
+                const res = await fetch(`${PREPROCESSING_API}/jobs/${encodeURIComponent(jobId)}`);
+                const job = await res.json();
+                if (!res.ok || !job.success) throw new Error(job.error || "Could not read job status");
+                showJobProgress(job);
+                if (job.state !== "running") {
+                    status.textContent = job.state === "completed" ? "Pre-processing finished." : "Pre-processing failed.";
+                    if (job.state === "completed") {
+                        loadBatches().then(() => {
+                            const select = document.getElementById("batchSelect");
+                            select.value = jobId;
+                            showBatch(batchList.find((b) => b.jobId === jobId));
+                        });
+                    }
+                    return;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
+        } catch (err) {
+            status.textContent = "Lost track of the job: " + err.message;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function applyToAll() {
+        const selected = editor.selectedPipeline();
+        if (!selected) {
+            alert("Create or select a pre-processing pipeline first.");
+            return;
+        }
+        if (!confirm(`Apply the pipeline "${selected.name}" to every image in the project? This may take a while.`)) return;
+        const status = document.getElementById("pipelineStatus");
+        const btn = document.getElementById("applyAllBtn");
+        btn.disabled = true;
+        status.textContent = "Saving pipeline...";
+        try {
+            // The server runs the saved pipeline, so save first: otherwise slider edits made
+            // since the last Save were silently ignored (a new rotate/crop/pad step ran with
+            // its all-zero defaults and left every image unchanged).
+            await editor.save();
+            status.textContent = "Starting pre-processing job...";
+            const res = await fetch(`${PREPROCESSING_API}/apply`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ pipelineId: selected.id, name: document.getElementById("batchNameInput").value }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || "Failed to apply pipeline");
+            status.textContent = `Pipeline "${selected.name}" started (job ${data.jobId}).`;
+            document.getElementById("batchNameInput").value = "";
+            showJobProgress({ state: "running", total: 0, processed: 0, skipped: 0 });
+            await pollJob(data.jobId);
+        } catch (err) {
+            status.textContent = "";
+            btn.disabled = false;
+            alert("Could not apply pipeline to all images.\nReason: " + err.message);
+        }
+    }
+
+    document.getElementById("applyAllBtn").addEventListener("click", applyToAll);
+
+    // ---- Processed batches -------------------------------------------------------------
+
+    function batchImageUrl(jobId, name, thumb) {
+        const url = `${PREPROCESSING_API}/batches/${encodeURIComponent(jobId)}/images/${encodeURIComponent(name)}`;
+        return thumb ? `${url}?thumb=${thumb}` : url;
+    }
+
+    // Only one page of cards is ever in the DOM; each card shows two small server-made
+    // thumbnails and links to the full-size image.
+    const BATCH_PAGE_SIZE = 24;
+    const THUMB_PX = 320;
+
+    function batchLabel(b) {
+        const when = b.finishedAt ? new Date(b.finishedAt).toLocaleString() : b.jobId;
+        const source = b.pipelineName ? `[${b.pipelineName}] ` : "";
+        return `${source}${b.name || when} - ${b.steps.join(" > ") || "no steps"} (${b.processed} images)`;
+    }
+
+    async function showBatch(batch) {
+        const grid = document.getElementById("batchGrid");
+        const info = document.getElementById("batchInfo");
+        const renameForm = document.getElementById("renameBatchForm");
+        grid.innerHTML = "";
+        document.getElementById("batchPagerTop").textContent = "";
+        document.getElementById("batchPagerBottom").textContent = "";
+        renameForm.classList.toggle("d-none", !batch);
+        if (!batch) {
+            info.textContent = "";
+            return;
+        }
+        document.getElementById("renameBatchInput").value = batch.name || "";
+        info.textContent = (batch.pipelineName ? `Pipeline "${batch.pipelineName}": ` : "") +
+            `${batch.processed} image(s) processed with: ${batch.steps.join(" > ") || "no steps"}` +
+            (batch.hasTransforms ? "" : ". This batch predates label remapping and cannot be used for training.");
+        await showBatchPage(batch, 0);
+    }
+
+    async function showBatchPage(batch, offset) {
+        const grid = document.getElementById("batchGrid");
+        const info = document.getElementById("batchInfo");
+        const pagers = [document.getElementById("batchPagerTop"), document.getElementById("batchPagerBottom")];
+        try {
+            const data = await Paging.fetchPage(
+                `${PREPROCESSING_API}/batches/${encodeURIComponent(batch.jobId)}/images`, offset, BATCH_PAGE_SIZE,
+            );
+            if (document.getElementById("batchSelect").value !== batch.jobId) return; // selection moved on
+            grid.innerHTML = data.images.map((name) => `
+                <div class="col-md-6 col-lg-4 mb-3">
+                    <div class="card h-100">
+                        <div class="card-header py-1 small text-truncate" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+                        <div class="card-body p-2 d-flex">
+                            <a class="w-50 pr-1" href="${batchImageUrl("original", name)}" target="_blank" rel="noopener">
+                                <img class="img-fluid" loading="lazy" decoding="async" alt="Original ${escapeHtml(name)}" src="${batchImageUrl("original", name, THUMB_PX)}">
+                                <small class="text-muted d-block text-center">Original</small>
+                            </a>
+                            <a class="w-50 pl-1" href="${batchImageUrl(batch.jobId, name)}" target="_blank" rel="noopener">
+                                <img class="img-fluid" loading="lazy" decoding="async" alt="Processed ${escapeHtml(name)}" src="${batchImageUrl(batch.jobId, name, THUMB_PX)}">
+                                <small class="text-muted d-block text-center">Processed</small>
+                            </a>
+                        </div>
+                    </div>
+                </div>`).join("");
+            for (const pager of pagers) {
+                Paging.renderPager(pager, data, (next) => {
+                    showBatchPage(batch, next);
+                    grid.scrollIntoView({ block: "start" });
+                });
+            }
+        } catch (err) {
+            for (const pager of pagers) pager.textContent = "";
+            info.textContent = "Could not load batch: " + err.message;
+        }
+    }
+
+    let batchList = [];
+
+    async function loadBatches() {
+        const select = document.getElementById("batchSelect");
+        const empty = document.getElementById("batchEmptyMsg");
+        const previous = select.value;
+        try {
+            // Small metadata rows feeding a dropdown: fetched one capped page at a time.
+            batchList = await Paging.fetchAll(`${PREPROCESSING_API}/batches`, "batches");
+        } catch (err) {
+            batchList = [];
+            document.getElementById("batchInfo").textContent = "Could not load batches: " + err.message;
+        }
+        select.innerHTML = batchList.map((b) => `<option value="${b.jobId}">${escapeHtml(batchLabel(b))}</option>`).join("");
+        empty.classList.toggle("d-none", batchList.length > 0);
+        if (batchList.some((b) => b.jobId === previous)) select.value = previous;
+        showBatch(batchList.find((b) => b.jobId === select.value));
+    }
+
+    document.getElementById("batchSelect").addEventListener("change", (e) => {
+        showBatch(batchList.find((b) => b.jobId === e.target.value));
+    });
+    document.getElementById("refreshBatchesBtn").addEventListener("click", loadBatches);
+    document.getElementById("renameBatchForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const jobId = document.getElementById("batchSelect").value;
+        const info = document.getElementById("batchInfo");
+        try {
+            const res = await fetch(`${PREPROCESSING_API}/batches/${encodeURIComponent(jobId)}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: document.getElementById("renameBatchInput").value }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || "Could not save the name");
+            const batch = batchList.find((b) => b.jobId === jobId);
+            if (batch) batch.name = data.name;
+            document.querySelector(`#batchSelect option[value="${jobId}"]`).textContent = batchLabel(batch);
+            info.textContent = data.name ? `Saved name "${data.name}".` : "Name cleared.";
+        } catch (err) {
+            info.textContent = "Could not save name: " + err.message;
+        }
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+        loadBatches();
+    });
+</script>
