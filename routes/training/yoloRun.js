@@ -590,10 +590,16 @@ async function yoloRun(req, res) {
                 imgW = imgData.width,
                 imgH = imgData.height;
 
-            const imageLabels = await queries.project.getLabelsForImageName(
-                projectPath,
-                targetImages[i].IName,
-            );
+            let imageLabels;
+            try {
+                imageLabels = await queries.project.getLabelsForImageName(
+                    projectPath,
+                    targetImages[i].IName,
+                );
+            } catch (err) {
+                global.logger.error(err);
+                return res.status(500).send("Error fetching labels");
+            }
 
             const labelRows = labelRowsFor(targetImages[i].IName, imageLabels.rows);
 
