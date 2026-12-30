@@ -76,6 +76,30 @@ const {
 } = require("./api/v2/s3Buckets");
 const mapKwCocoCsv = require("./projects/mapKwCocoCsv");
 const { mapAnnotationsCsv, getAnnotationsCsvTemplate } = require("./api/v2/mapAnnotationsCsv");
+const {
+    getPreprocessingPipeline,
+    savePreprocessingPipeline,
+    listPipelines,
+    createPipeline,
+    getPipelineDetail,
+    updatePipeline,
+    savePipelineSteps,
+    deletePipeline,
+    uploadCustomScript,
+    deleteCustomScript,
+    setCustomScriptPythonPath,
+    applyPreprocessingPipeline,
+    getPreprocessingJobStatus,
+    downloadExampleScript,
+    listPreprocessingBatches,
+    renamePreprocessingBatch,
+    listPreprocessingBatchImages,
+    getPreprocessingBatchImage,
+    applyPostprocessingToInferenceRun,
+    listInferenceRunPostprocessing,
+    listPostprocessedImages,
+    getPostprocessedImage,
+} = require("./api/v2/preprocessing");
 
 const updateLabels = require("./labelling/updateLabels");
 const deleteLabels = require("./labelling/deleteLabels");
@@ -213,6 +237,31 @@ api.get("/api/v2/projects/:admin/:projectName/s3-bucket", asyncHandler(getS3Buck
 api.delete("/api/v2/projects/:admin/:projectName/s3-bucket", asyncHandler(deleteS3Bucket));
 api.post("/api/v2/projects/:admin/:projectName/s3-bucket/sync", asyncHandler(syncS3Bucket));
 api.get("/api/v2/projects/:admin/:projectName/images/:imageName", asyncHandler(getProjectImage));
+
+// PRE-PROCESSING ROUTES (pipeline CRUD + custom scripts + apply-to-all-images job)
+api.get("/api/v2/projects/preprocessing/example-script", downloadExampleScript);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing", getPreprocessingPipeline);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/pipelines", listPipelines);
+api.post("/api/v2/projects/:admin/:projectName/preprocessing/pipelines", createPipeline);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", getPipelineDetail);
+api.patch("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", updatePipeline);
+api.put("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId/steps", savePipelineSteps);
+api.delete("/api/v2/projects/:admin/:projectName/preprocessing/pipelines/:pipelineId", deletePipeline);
+api.put("/api/v2/projects/:admin/:projectName/preprocessing", savePreprocessingPipeline);
+api.post("/api/v2/projects/:admin/:projectName/preprocessing/scripts", uploadCustomScript);
+api.put("/api/v2/projects/:admin/:projectName/preprocessing/scripts/:scriptId/python-path", setCustomScriptPythonPath);
+api.delete("/api/v2/projects/:admin/:projectName/preprocessing/scripts/:scriptId", deleteCustomScript);
+api.post("/api/v2/projects/:admin/:projectName/preprocessing/apply", applyPreprocessingPipeline);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/jobs/:jobId", getPreprocessingJobStatus);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/batches", listPreprocessingBatches);
+api.put("/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId", renamePreprocessingBatch);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId/images", listPreprocessingBatchImages);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/batches/:jobId/images/:name", getPreprocessingBatchImage);
+// Post-processing: the same pipeline/runner applied to a finished inference run's output images.
+api.post("/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/apply", applyPostprocessingToInferenceRun);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed", listInferenceRunPostprocessing);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed/:jobId/images", listPostprocessedImages);
+api.get("/api/v2/projects/:admin/:projectName/preprocessing/inference-runs/:runId/postprocessed/:jobId/images/:name", getPostprocessedImage);
 
 // LABELLING ROUTES
 api.post("/updateLabels", asyncHandler(updateLabels));

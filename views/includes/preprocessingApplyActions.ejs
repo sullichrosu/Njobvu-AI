@@ -1,0 +1,15 @@
+<%# Pre-processing page only: run the selected pipeline over every project image. %>
+<div class="form-group mt-2">
+    <label for="batchNameInput" class="mb-1">Batch name <span class="text-muted">(optional)</span></label>
+    <input type="text" id="batchNameInput" class="form-control" maxlength="100"
+        placeholder="e.g. Greyscale + 640px resize">
+    <small class="form-text text-muted">Names the processed images from this run so you can find them later.</small>
+</div>
+<button type="button" class="btn btn-warning" id="applyAllBtn" style="border-radius: 0">Apply to All Images</button>
+<div id="jobProgressWrap" class="d-none mt-2">
+    <div class="progress" style="height: 1.5rem; border-radius: 0;">
+        <div id="jobProgressBar" class="progress-bar progress-bar-striped progress-bar-animated"
+            role="progressbar" style="width: 0%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">0%</div>
+    </div>
+    <small id="jobProgressText" class="form-text text-muted" aria-live="polite"></small>
+</div>
